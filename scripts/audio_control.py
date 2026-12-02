@@ -1004,6 +1004,71 @@ def _qobuz_projection(doctor: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def qobuz_browser_diagnostics(doctor: dict[str, Any]) -> dict[str, Any]:
+    """Expose only bounded diagnostic truth, never raw provider/account data."""
+    streaming = doctor.get("streaming_sources")
+    qobuz = streaming.get("qobuz") if isinstance(streaming, dict) else None
+    if not isinstance(qobuz, dict):
+        qobuz = {}
+    qbzd = qobuz.get("qbzd")
+    qbzd = qbzd if isinstance(qbzd, dict) else {}
+    pcm = qobuz.get("motu_hardware_playback")
+    pcm = pcm if isinstance(pcm, dict) else {}
+    mode = _qobuz_projection(doctor)
+
+    def choice(value: Any, allowed: tuple[str, ...]) -> str | None:
+        return value if isinstance(value, str) and value in allowed else None
+
+    provider = choice(mode["provider"], ("qbzd-qconnect", "mopidy-legacy"))
+    ready = mode["reference_ready"] or (
+        provider == "mopidy-legacy"
+        and mode["motu_reference_present"]
+        and qobuz.get("reference_provider_ready") is True
+    )
+    pcm_observed = (
+        pcm.get("observed") is True and pcm.get("snapshot_consistent") is True
+    )
+    proof_state = choice(
+        mode["rate_proof_state"],
+        (
+            "blocked", "motu-not-observed", "legacy-mopidy-ready",
+            "hardware-snapshot-unstable", "ready-awaiting-playback",
+            "hardware-preparing", "hardware-not-running",
+            "qbzd-snapshot-unavailable", "qbzd-snapshot-unstable",
+            "desktop-mixed-active", "hardware-owner-unverified",
+            "direct-hardware-not-reported", "motu-rate-unreadable",
+            "qbzd-rate-unreadable", "rate-mismatch", "verified-current-track",
+        ),
+    )
+    if proof_state == "verified-current-track" and not mode["track_native_proven"]:
+        proof_state = "blocked"
+    return {
+        "qobuz": {
+            "selected_reference_provider": provider if ready else None,
+            "reference_provider_ready": ready,
+            "track_native_proven": mode["track_native_proven"],
+            "rate_proof_state": proof_state or "blocked",
+            "qbzd": {
+                "status": choice(
+                    qbzd.get("status"),
+                    ("available", "not-ready", "api-invalid", "api-unavailable", "not-observed"),
+                ) or "not-observed",
+            },
+            "motu_hardware_playback": {
+                "open": pcm["open"] if pcm_observed and isinstance(pcm.get("open"), bool) else None,
+                "pcm_state": choice(
+                    pcm.get("pcm_state"),
+                    ("OPEN", "SETUP", "PREPARED", "RUNNING", "XRUN", "DRAINING",
+                     "PAUSED", "SUSPENDED", "DISCONNECTED", "CLOSED", "UNKNOWN"),
+                ) if pcm_observed else None,
+                "owner_class": choice(
+                    pcm.get("owner_class"), ("qbzd", "pipewire", "other", "unknown")
+                ) if pcm_observed else None,
+            },
+        },
+    }
+
+
 def operating_mode_target_ready(
     target_mode: str, doctor_status: str, doctor: dict[str, Any]
 ) -> bool:
@@ -6056,6 +6121,7 @@ class AudioControl:
                 "hardware": doctor.get("hardware", {}),
                 "device_truth": doctor.get("device_truth", {}),
                 "external_endpoints": doctor.get("external_endpoints", {}),
+                "streaming_sources": qobuz_browser_diagnostics(doctor),
                 "warnings": warnings,
                 "physical_unknowns": physical_unknowns,
                 "command_health": doctor.get("command_health", []),
