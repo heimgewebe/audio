@@ -583,6 +583,52 @@ class AudioControlTests(unittest.TestCase):
             clock=lambda: 100.0,
         )
 
+    def test_snapshot_projects_qobuz_diagnostics_without_raw_provider_fields(self):
+        controller = self.controller()
+        doctor = operating_mode_doctor(playing=True, track_native=True)
+        qobuz = doctor["streaming_sources"]["qobuz"]
+        qobuz["qbzd"]["account_id"] = "private-account-marker"
+        qobuz["qbzd"]["qconnect"]["device_name"] = "private-device-marker"
+        qobuz["motu_hardware_playback"]["owner_pid"] = 123456
+        with mock.patch.object(controller, "_doctor", return_value=("ok", doctor, None)):
+            snapshot = controller.snapshot(refresh=True)
+        diagnostics = snapshot["doctor"]["streaming_sources"]["qobuz"]
+        self.assertEqual(diagnostics["selected_reference_provider"], "qbzd-qconnect")
+        self.assertTrue(diagnostics["reference_provider_ready"])
+        self.assertTrue(diagnostics["track_native_proven"])
+        self.assertEqual(diagnostics["rate_proof_state"], "verified-current-track")
+        self.assertEqual(diagnostics["motu_hardware_playback"]["pcm_state"], "RUNNING")
+        self.assertEqual(diagnostics["motu_hardware_playback"]["owner_class"], "qbzd")
+        self.assertEqual(diagnostics["qbzd"], {"status": "available"})
+        self.assertNotIn("owner_pid", diagnostics["motu_hardware_playback"])
+        self.assertNotIn("private-", json.dumps(diagnostics))
+
+    def test_qobuz_diagnostics_distinguish_provider_absence_from_pcm_unknown(self):
+        doctor = operating_mode_doctor(
+            motu=False, qobuz_ready=False, qbzd_status="api-unavailable",
+            playback_observed=False, qconnect=None, qconnect_session=False,
+        )
+        result = MODULE.qobuz_browser_diagnostics(doctor)["qobuz"]
+        self.assertEqual(result["qbzd"]["status"], "api-unavailable")
+        self.assertFalse(result["reference_provider_ready"])
+        self.assertFalse(result["track_native_proven"])
+        self.assertIsNone(result["motu_hardware_playback"]["open"])
+        self.assertIsNone(result["selected_reference_provider"])
+
+    def test_qobuz_diagnostics_do_not_forward_unrecognized_values(self):
+        doctor = operating_mode_doctor(playing=True, track_native=True)
+        raw = doctor["streaming_sources"]["qobuz"]
+        raw["qbzd"]["status"] = "private-status"
+        raw["rate_proof_state"] = "verified-current-track"
+        raw["motu_hardware_playback"]["owner_class"] = "private-owner"
+        raw["motu_hardware_playback"]["pcm_state"] = "private-pcm"
+        result = MODULE.qobuz_browser_diagnostics(doctor)["qobuz"]
+        self.assertEqual(result["qbzd"]["status"], "not-observed")
+        self.assertEqual(result["rate_proof_state"], "blocked")
+        self.assertFalse(result["track_native_proven"])
+        self.assertIsNone(result["motu_hardware_playback"]["owner_class"])
+        self.assertNotIn("private-", json.dumps(result))
+
     def test_release_marker_preserves_archived_commit_identity(self):
         commit = "b" * 40
         with tempfile.TemporaryDirectory() as directory:
@@ -3446,6 +3492,8 @@ process.stdout.write(JSON.stringify({{ passive, action, fallback, missing, route
         ]
         self.assertIn('"Qobuz PCM"', diagnostics)
         self.assertIn('"Qobuz Recovery"', diagnostics)
+        self.assertIn('"QBZD-Provider"', diagnostics)
+        self.assertIn("Nur Dienststatus · kein Wiedergabebeleg", diagnostics)
         self.assertIn("qobuz.rate_proof_state", diagnostics)
 
     def test_home_attention_filters_context_free_diagnostics(self):

@@ -5745,6 +5745,13 @@ function renderDiagnostics() {
   const qobuz = doctor.streaming_sources?.qobuz || {};
   const playback = qobuz.motu_hardware_playback || {};
   const qobuzRecovery = state.snapshot.qobuz_recovery || {};
+  const providerLabels = {
+    available: "erreichbar · bereit",
+    "not-ready": "erreichbar · nicht bereit",
+    "api-invalid": "Antwort ungültig",
+    "api-unavailable": "nicht erreichbar",
+    "not-observed": "nicht beobachtet",
+  };
   const summary = state.snapshot.summary || {};
   const presence = state.snapshot.presence || {};
   const deployment = state.snapshot.deployment || {};
@@ -5777,10 +5784,11 @@ function renderDiagnostics() {
           ? "geschlossen"
           : "nicht lesbar",
     ],
+    ["QBZD-Provider", providerLabels[qobuz.qbzd?.status] || "nicht beobachtet"],
     [
       "Qobuz Recovery",
       qobuzRecovery.required === true
-        ? `${qobuzRecovery.status || "offen"} · ${Number.isInteger(qobuzRecovery.active_count) ? qobuzRecovery.active_count : "?"}/2`
+        ? `${Number.isInteger(qobuzRecovery.active_count) ? qobuzRecovery.active_count : "?"}/2 Dienste aktiv`
         : "nicht erforderlich",
     ],
     ["Werkzeuge", `${available}/${commands.length}`],
@@ -5798,7 +5806,11 @@ function renderDiagnostics() {
           ? "Frames, beobachtet"
           : label === "Qobuz PCM"
             ? `Ratebeleg: ${qobuz.rate_proof_state || "offen"}`
-            : "Backend-Readback",
+            : label === "Qobuz Recovery"
+              ? "Nur Dienststatus · kein Wiedergabebeleg"
+              : label === "QBZD-Provider"
+                ? "Lokale Provider-API · kein Wiedergabebeleg"
+                : "Backend-Readback",
       );
       return card;
     }),
