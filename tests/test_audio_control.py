@@ -3839,6 +3839,73 @@ process.stdout.write(JSON.stringify({{
         )
         self.assertNotIn("passiv beobachtet", javascript)
 
+    def test_telemetry_card_distinguishes_channel_and_aggregate_levels(self):
+        javascript = (ROOT / "ui" / "app.js").read_text()
+        helpers = javascript[
+            javascript.index("function telemetryLevelSourceLabel("):
+            javascript.index("function renderTelemetry()")
+        ]
+        harness = helpers + """
+const TELEMETRY_STREAM_LABELS = {"audio-levels": "Pegel"};
+const TELEMETRY_AVAILABILITY_LABELS = {live: "live", stale: "veraltet", unavailable: "nicht verfügbar"};
+function element(tag, className) {
+  return {tag, className, children: []};
+}
+function appendText(parent, tag, className, text) {
+  const child = {tag, className, text, setAttribute() {}};
+  parent.children.push(child);
+  return child;
+}
+function visible(stream) {
+  return telemetryCard(stream).children.map((child) => child.text);
+}
+const active = {
+  id: "audio-levels", availability: "live", sequence: 1, age_ms: 10, dropped_total: 0,
+  value: {
+    source: "active-recorder-bound-capture",
+    channel_map: "front-left,front-right",
+    peak_dbfs: 0, rms_dbfs: -9, clipping: true,
+    channels_analysis: [
+      {channel: "FL", peak_dbfs: 0, rms_dbfs: -6, clipping: true},
+      {channel: "FR", peak_dbfs: -100, rms_dbfs: -110, clipping: false},
+    ],
+  },
+};
+const stale = {...active, availability: "stale"};
+const missing = {...active, availability: "unavailable"};
+const passive = {...active, value: {...active.value, source: "external-passive-level-file"}};
+const invalid = {...active, value: {...active.value, channels_analysis: [
+  active.value.channels_analysis[0], {...active.value.channels_analysis[1], channel: "FL"},
+]}};
+const inconsistent = {...active, value: {...active.value, channels_analysis: [
+  active.value.channels_analysis[0], {...active.value.channels_analysis[1], rms_dbfs: -80},
+]}};
+const unknown = {...active, value: {...active.value, channel_map: null}};
+process.stdout.write(JSON.stringify({
+  active: visible(active), stale: visible(stale), missing: visible(missing),
+  passive: visible(passive), invalid: visible(invalid), inconsistent: visible(inconsistent),
+  unknown: visible(unknown),
+}));
+"""
+        completed = subprocess.run(
+            ["node", "-e", harness], check=True, capture_output=True, text=True,
+        )
+        result = json.loads(completed.stdout)
+        self.assertIn("Stereo aggregiert · Peak / RMS: 0 / -9 dBFS · Clipping", result["active"])
+        self.assertIn("Eingang 1 (FL) · Peak / RMS: 0 / -6 dBFS · Clipping", result["active"])
+        self.assertIn("Eingang 2 (FR) · Peak / RMS: -100 / -110 dBFS", result["active"])
+        self.assertIn("Zuletzt · Eingang 1 (FL) · Peak / RMS: 0 / -6 dBFS · Clipping", result["stale"])
+        self.assertIn("Zuletzt · Stereo aggregiert · Peak / RMS: 0 / -9 dBFS · Clipping", result["stale"])
+        self.assertIn("keine aktuelle Pegelbeobachtung", result["missing"])
+        self.assertNotIn("Eingang", " ".join(result["missing"]))
+        self.assertNotIn("dBFS", " ".join(result["missing"]))
+        self.assertNotIn("Eingang", " ".join(result["passive"]))
+        self.assertNotIn("Stereo aggregiert", " ".join(result["passive"]))
+        for case in ("invalid", "inconsistent", "unknown"):
+            with self.subTest(case=case):
+                self.assertIn("Kanalpegel nicht vollständig lesbar", result[case])
+                self.assertNotIn("Eingang", " ".join(result[case]))
+
     def test_specification_is_bound_to_exact_base_revision(self):
         text = (ROOT / "docs" / "plans" / "local-audio-control-ui-v1.md").read_text()
         self.assertIn(MODULE.SPEC_BASE_REVISION, text)

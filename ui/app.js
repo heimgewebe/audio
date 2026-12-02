@@ -5258,16 +5258,52 @@ function finiteTelemetryNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function telemetryLevelPairText(value) {
+  const peak = finiteTelemetryNumber(value?.peak_dbfs);
+  const rms = finiteTelemetryNumber(value?.rms_dbfs);
+  if (peak === null || rms === null || peak > 0 || rms < -160 || rms > peak) {
+    return null;
+  }
+  return `${peak} / ${rms} dBFS${value.clipping === true ? " · Clipping" : ""}`;
+}
+
+function telemetryLevelChannelRows(stream) {
+  const value = stream.value;
+  if (
+    stream.id !== "audio-levels" ||
+    value?.source !== "active-recorder-bound-capture" ||
+    !["live", "stale"].includes(stream.availability)
+  ) {
+    return [];
+  }
+  const channels = value.channels_analysis;
+  if (
+    value.channel_map !== "front-left,front-right" ||
+    !Array.isArray(channels) ||
+    channels.length !== 2 ||
+    channels[0]?.channel !== "FL" ||
+    channels[1]?.channel !== "FR" ||
+    channels.some((channel) => typeof channel.clipping !== "boolean" || telemetryLevelPairText(channel) === null)
+  ) {
+    return ["Kanalpegel nicht vollständig lesbar"];
+  }
+  const prefix = stream.availability === "stale" ? "Zuletzt · " : "";
+  return channels.map((channel, index) =>
+    `${prefix}Eingang ${index + 1} (${channel.channel}) · Peak / RMS: ${telemetryLevelPairText(channel)}`
+  );
+}
+
 function telemetryValueText(stream) {
   const value = stream.value;
   if (!value || typeof value !== "object") return "keine Beobachtung";
   switch (stream.id) {
     case "audio-levels": {
-      const peak = finiteTelemetryNumber(value.peak_dbfs);
-      const rms = finiteTelemetryNumber(value.rms_dbfs);
-      return peak === null || rms === null
-        ? "unvollständige Beobachtung"
-        : `${peak} / ${rms} dBFS`;
+      if (!["live", "stale"].includes(stream.availability)) return "keine aktuelle Pegelbeobachtung";
+      const pair = telemetryLevelPairText(value);
+      if (pair === null) return "unvollständige Beobachtung";
+      const prefix = stream.availability === "stale" ? "Zuletzt · " : "";
+      const aggregate = value.source === "active-recorder-bound-capture" ? "Stereo aggregiert · " : "";
+      return `${prefix}${aggregate}Peak / RMS: ${pair}`;
     }
     case "midi-activity": {
       const clients = finiteTelemetryNumber(value.client_count);
@@ -5318,6 +5354,9 @@ function telemetryCard(stream) {
   );
   chip.setAttribute("data-availability", availability);
   appendText(card, "strong", "", telemetryValueText(stream));
+  for (const channelRow of telemetryLevelChannelRows(stream)) {
+    appendText(card, "small", "", channelRow);
+  }
   appendText(
     card,
     "small",
