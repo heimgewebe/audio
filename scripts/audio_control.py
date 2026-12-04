@@ -3304,6 +3304,8 @@ class AudioControl:
         if not self._action_lock.acquire(blocking=False):
             raise ActionBusy("Eine andere Audioaktion läuft bereits.")
         try:
+            if payload.get("action") == "power":
+                return self.pioneer.set_power(payload)
             if "action" in payload:
                 return self.pioneer.set_output(payload)
             return self.pioneer.set_mode(payload)
@@ -8125,6 +8127,19 @@ def validate_repository_contract(*, require_live_telemetry: bool = True) -> dict
     }
 
 
+def _pioneer_boot_wake(controller: AudioControl) -> None:
+    try:
+        boot_id = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        directory = pathlib.Path(os.environ.get("STATE_DIRECTORY", ""))
+        result = PIONEER.wake_once_at_boot(
+            controller.pioneer, controller.perform_pioneer_action, directory, boot_id
+        )
+        print(json.dumps({"kind": "audio_pioneer_boot_wake", **result}), flush=True)
+    except Exception as error:
+        print(json.dumps({"kind": "audio_pioneer_boot_wake", "status": "unconfirmed",
+                          "error": type(error).__name__}), flush=True)
+
+
 def serve(*, host: str, port: int, cache_seconds: float) -> None:
     if not is_loopback_host(host):
         raise ControlError("Der Control-Dienst darf nur an Loopback gebunden werden.")
@@ -8153,6 +8168,10 @@ def serve(*, host: str, port: int, cache_seconds: float) -> None:
             ),
             flush=True,
         )
+        if (os.environ.get("AUDIO_PIONEER_WAKE_ON_BOOT") == "1"
+                and os.environ.get("AUDIO_CONTROL_MANAGED_BY") == "audio-control-autodeploy-v1"):
+            threading.Thread(target=_pioneer_boot_wake, args=(controller,),
+                             name="pioneer-boot-wake", daemon=True).start()
         try:
             server.serve_forever(poll_interval=0.25)
         except KeyboardInterrupt:

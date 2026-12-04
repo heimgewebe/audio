@@ -4481,6 +4481,25 @@ class AudioControlInMemoryHTTPTests(unittest.TestCase):
             self.assertEqual(json.loads(response), result)
             write.assert_called_once_with(output)
 
+    def test_pioneer_power_uses_existing_local_authority(self):
+        payload = {"action": "power", "target": True, "expected_power": False}
+        body = json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json",
+                   "Origin": "http://127.0.0.1:8765",
+                   "X-Audio-Control-Token": "memory-token"}
+        result = {"kind": "audio_pioneer_action", "status": "verified",
+                  "receiver": {"power": True}}
+        with mock.patch.object(self.controller.pioneer, "set_power", return_value=result) as write:
+            status, _, _ = self.request("POST", "/api/v1/actions/pioneer", body=body,
+                headers=dict(headers, Origin="https://invalid.example"))
+            self.assertEqual(status, 403)
+            write.assert_not_called()
+            status, _, response = self.request("POST", "/api/v1/actions/pioneer",
+                body=body, headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(response), result)
+            write.assert_called_once_with(payload)
+
     def test_action_rejects_bad_origin_token_and_content_type(self):
         body = json.dumps({"operation": "start", "mode": "realistic"}).encode()
         cases = [

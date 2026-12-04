@@ -2,6 +2,7 @@
 import importlib.util
 import pathlib
 import socket
+import tempfile
 import unittest
 from unittest import mock
 
@@ -21,9 +22,15 @@ class FakeSession:
     def __exit__(self, *args):
         pass
 
-    def request(self, command, pattern):
+    def request(self, command, pattern, **kwargs):
         import re
         self.receiver.commands.append(command)
+        if command in ("PO", "PF"):
+            if not self.receiver.ignore_write:
+                self.receiver.overrides["?P"] = "PWR0" if command == "PO" else "PWR1"
+            if self.receiver.lose_ack:
+                raise OSError("ack lost")
+            return self.receiver.overrides.get("?P", "PWR0")
         if command in ("MO", "MF") or (len(command) == 5 and command.endswith("VL")):
             if not self.receiver.ignore_write:
                 if command in ("MO", "MF"):
@@ -66,7 +73,8 @@ class FakeReceiver:
 
     def controller(self):
         return P.PioneerReceiver("receiver.local", resolver=lambda _: "192.168.1.1",
-                                 session_factory=lambda _: FakeSession(self))
+                                 session_factory=lambda _: FakeSession(self),
+                                 power_session_factory=lambda _: FakeSession(self))
 
 
 def payload(mode="PURE DIRECT"):
@@ -331,6 +339,95 @@ class InputControlTests(unittest.TestCase):
         r = c.set_mode(payload("ECO MODE 1"))
         self.assertEqual(r["receiver"]["mode_code"], "0212")
         self.assertEqual(fake.commands.count("0212SR"), 1)
+
+
+class PowerControlTests(unittest.TestCase):
+    def test_explicit_power_on_same_session_and_readback(self):
+        fake = FakeReceiver()
+        fake.overrides["?P"] = "PWR1"
+        fake.lose_ack = True
+        c = fake.controller()
+        with mock.patch.object(P.time, "sleep"):
+            r = c.set_power({"action": "power", "target": True, "expected_power": False})
+        self.assertTrue(r["changed"])
+        self.assertTrue(r["receiver"]["power"])
+        self.assertEqual(fake.commands, ["?P", "PO", "?P"])
+
+    def test_power_off_and_noop(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        with mock.patch.object(P.time, "sleep"):
+            r = c.set_power({"action": "power", "target": False, "expected_power": True})
+        self.assertFalse(r["receiver"]["power"])
+        self.assertEqual(fake.commands, ["?P", "PF", "?P"])
+        r = c.set_power({"action": "power", "target": False, "expected_power": False})
+        self.assertFalse(r["changed"])
+        self.assertEqual(fake.commands.count("PF"), 1)
+
+    def test_stale_and_invalid_preimage_no_power_write(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        for p in ({"action": "power", "target": True, "expected_power": False},
+                  {"action": "power", "target": 1, "expected_power": True},
+                  {"action": "power", "target": False, "expected_power": True, "raw": "PO"}):
+            with self.assertRaises(P.ReceiverError):
+                c.set_power(p)
+        self.assertEqual(fake.commands, ["?P"])
+
+    def test_unconfirmed_power_never_replays(self):
+        fake = FakeReceiver()
+        fake.ignore_write = True
+        c = fake.controller()
+        with mock.patch.object(P.time, "sleep"), self.assertRaises(P.ReceiverError):
+            c.set_power({"action": "power", "target": False, "expected_power": True})
+        self.assertEqual(fake.commands.count("PF"), 1)
+
+    def test_standby_report_has_power_actions_only(self):
+        fake = FakeReceiver()
+        fake.overrides["?P"] = "PWR1"
+        r = fake.controller().observe()
+        self.assertEqual(r["power_actions"], ["on", "off"])
+        self.assertEqual(r["output_actions"], [])
+        self.assertEqual(r["state"], "standby")
+
+    def test_boot_claim_persists_across_restart_and_new_boot(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = pathlib.Path(root)
+            a = "00000000-0000-0000-0000-000000000001"
+            b = "00000000-0000-0000-0000-000000000002"
+            self.assertTrue(P.claim_boot_wake(directory, a))
+            self.assertFalse(P.claim_boot_wake(directory, a))
+            self.assertTrue(P.claim_boot_wake(directory, b))
+            self.assertEqual((directory / "pioneer-wake-boot-id").read_text().strip(), b)
+
+    def test_boot_wakes_once_and_no_replay_after_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = pathlib.Path(root)
+            boot = "00000000-0000-0000-0000-000000000001"
+            fake = FakeReceiver()
+            fake.overrides["?P"] = "PWR1"
+            c = fake.controller()
+            action = mock.Mock(side_effect=P.ReceiverError("uncertain"))
+            with self.assertRaises(P.ReceiverError):
+                P.wake_once_at_boot(c, action, directory, boot)
+            self.assertEqual(P.wake_once_at_boot(c, action, directory, boot)["status"],
+                             "already_claimed")
+            action.assert_called_once_with({"action": "power", "target": True, "expected_power": False})
+
+    def test_boot_already_on_and_unavailable(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = pathlib.Path(root)
+            a = "00000000-0000-0000-0000-000000000001"
+            b = "00000000-0000-0000-0000-000000000002"
+            fake = FakeReceiver()
+            c = fake.controller()
+            action = mock.Mock()
+            self.assertEqual(P.wake_once_at_boot(c, action, directory, a)["status"], "already_on")
+            fake.overrides["?P"] = None
+            clock = iter((0, 0, 46))
+            self.assertEqual(P.wake_once_at_boot(c, action, directory, b,
+                monotonic=lambda: next(clock), sleep=lambda _: None)["status"], "unavailable")
+            action.assert_not_called()
 
 
 class PioneerTests(unittest.TestCase):
