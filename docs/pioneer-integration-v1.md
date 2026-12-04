@@ -12,20 +12,25 @@ adapter. A hostname must resolve unambiguously to private IPv4 via bounded
   global snapshot. It is also available on the existing private read bridge.
 - Local authenticated POST `/api/v1/actions/pioneer` accepts exactly
   `mode`, `expected_mode_code`, `expected_input_code`, `expected_volume_code`.
-  Only STEREO and PURE DIRECT are currently writable. A fresh preimage and
+  STEREO, PURE DIRECT and ECO MODE 1 are writable. A fresh preimage and
   independent post-read are required. No replay of uncertain writes.
 - UI: Hören → Pioneer → Receiver lesen. The displayed values are timestamped
   observations, not live acoustic evidence. Local mode selection uses the
   existing action token/origin/host boundary; the remote bridge remains
   read-only for Pioneer.
 - Explicit local output actions use the same endpoint with a typed action
-  (volume or mute), target and fresh expected mode/input/volume/mute state.
+  (volume, mute or input), target and fresh expected mode/input/volume/mute state.
   Volume changes are bounded to two raw codes per click (normally 1 dB);
   increases while muted or beyond the 0 dB reference (code 161) are rejected.
   Decreases from higher device settings remain possible. Unmute requires
   a known volume no higher than that reference. This is not an SPL safety
   guarantee. No automatic volume increase or unmute. The adapter does not
-  change input, speaker trims, calibration, power or test tones.
+  change speaker trims, calibration, power or test tones.
+  Physical input selection requires a freshly observed target name, mute
+  and a volume no higher than code 101 (-30 dB). It verifies volume and
+  mute unchanged, allows input-specific listening mode and never un-mutes.
+  Network application and tuner selection are not included. The threshold
+  is not an acoustic safety guarantee.
   Mute reports the device flag, not measured silence (the receiver has a
   configurable mute attenuation). Do not equate reported active channels,
   cable continuity or receiver reachability with actual sound output.

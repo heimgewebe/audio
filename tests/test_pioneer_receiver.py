@@ -33,9 +33,16 @@ class FakeSession:
             if self.receiver.lose_ack:
                 raise OSError("ack lost")
             return self.receiver.overrides.get("?M", "MUT1") if command in ("MO", "MF") else "VOL" + command[:3]
-        if command in ("0001SR", "0008SR"):
+        if command in ("04FN", "05FN", "06FN"):
             if not self.receiver.ignore_write:
-                self.receiver.mode = {"0001SR": "0110", "0008SR": "0701"}[command]
+                self.receiver.overrides["?F"] = "FN" + command[:2]
+                self.receiver.mode = "0110" if command == "05FN" else "0212"
+            if self.receiver.lose_ack:
+                raise OSError("ack lost")
+            return "FN" + command[:2]
+        if command in ("0001SR", "0008SR", "0212SR"):
+            if not self.receiver.ignore_write:
+                self.receiver.mode = {"0001SR": "0110", "0008SR": "0701", "0212SR": "0212"}[command]
             if self.receiver.lose_ack:
                 raise OSError("ack lost")
             return "SR" + command[:4]
@@ -43,7 +50,8 @@ class FakeSession:
                    "?L": "LM" + self.receiver.mode, "?MC": "MC1",
                    "?L__CLV": "CLVL__48", "?R__CLV": "CLVR__48",
                    "?C__CLV": "CLVC__45", "?SL_CLV": "CLVSL_57",
-                   "?SR_CLV": "CLVSR_53"}
+                   "?SR_CLV": "CLVSR_53", "?RGB04": "RGB040DVD",
+                   "?RGB05": "RGB051Fernseher", "?RGB06": "RGB060SAT/CBL"}
         value = self.receiver.overrides.get(command, replies.get(command))
         return value if value is not None and re.fullmatch(pattern, value) else None
 
@@ -245,13 +253,93 @@ class OutputControlTests(unittest.TestCase):
         self.assertEqual(fake.commands.count("080VL"), 1)
 
 
+class InputControlTests(unittest.TestCase):
+    def test_names_are_receiver_observed_and_bounded(self):
+        fake = FakeReceiver()
+        fake.overrides["?RGB06"] = "RGB050WRONG"
+        report = fake.controller().observe()
+        self.assertEqual(report["input_name"], "DVD")
+        self.assertEqual(report["input_options"], [
+            {"code": "04", "name": "DVD"}, {"code": "05", "name": "Fernseher"}])
+        self.assertTrue(all(c.startswith("?") for c in fake.commands))
+
+    def test_switch_preserves_mute_and_volume_but_allows_input_mode(self):
+        fake = FakeReceiver()
+        fake.mode = "0212"
+        fake.overrides["?M"] = "MUT0"
+        c = fake.controller()
+        payload = OutputControlTests.request("input", "05", muted=True)
+        payload["expected_mode_code"] = "0212"
+        r = c.set_output(payload)
+        self.assertTrue(r["changed"])
+        self.assertEqual(r["receiver"]["input_code"], "05")
+        self.assertEqual(r["receiver"]["mode_code"], "0110")
+        self.assertEqual(r["receiver"]["volume_code"], 82)
+        self.assertTrue(r["receiver"]["muted"])
+        self.assertEqual(fake.commands.count("05FN"), 1)
+        self.assertNotIn("MF", fake.commands)
+
+    def test_input_rejects_unmuted_high_or_network_target_before_connection(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        for p in (OutputControlTests.request("input", "05"),
+                  OutputControlTests.request("input", "05", volume=102, muted=True),
+                  OutputControlTests.request("input", "38", muted=True),
+                  OutputControlTests.request("input", 5, muted=True)):
+            with self.assertRaises(P.ReceiverError):
+                c.set_output(p)
+        self.assertEqual(fake.commands, [])
+
+    def test_target_must_be_observed_on_device(self):
+        fake = FakeReceiver()
+        fake.overrides.update({"?M": "MUT0", "?RGB05": None})
+        with self.assertRaises(P.ReceiverError):
+            fake.controller().set_output(OutputControlTests.request("input", "05", muted=True))
+        self.assertTrue(all(c.startswith("?") for c in fake.commands))
+
+    def test_state_drift_during_target_query_prevents_write(self):
+        fake = FakeReceiver()
+        fake.overrides["?M"] = "MUT0"
+        original = FakeSession.request
+        def request(session, command, pattern):
+            result = original(session, command, pattern)
+            if command == "?RGB05":
+                fake.overrides["?M"] = "MUT1"
+            return result
+        with mock.patch.object(FakeSession, "request", request), self.assertRaises(P.ReceiverError):
+            fake.controller().set_output(OutputControlTests.request("input", "05", muted=True))
+        self.assertTrue(all(c.startswith("?") for c in fake.commands))
+
+    def test_unexpected_mute_change_fails_without_automatic_write(self):
+        fake = FakeReceiver()
+        fake.overrides["?M"] = "MUT0"
+        original = FakeSession.request
+        def request(session, command, pattern):
+            result = original(session, command, pattern)
+            if command == "05FN":
+                fake.overrides["?M"] = "MUT1"
+            return result
+        with mock.patch.object(FakeSession, "request", request), self.assertRaises(P.ReceiverError):
+            fake.controller().set_output(OutputControlTests.request("input", "05", muted=True))
+        self.assertEqual(fake.commands.count("05FN"), 1)
+        self.assertNotIn("MO", fake.commands)
+        self.assertNotIn("MF", fake.commands)
+
+    def test_eco_mode_command_verified(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        r = c.set_mode(payload("ECO MODE 1"))
+        self.assertEqual(r["receiver"]["mode_code"], "0212")
+        self.assertEqual(fake.commands.count("0212SR"), 1)
+
+
 class PioneerTests(unittest.TestCase):
-    def test_eco_mode_is_observed_but_not_writable(self):
+    def test_eco_mode_is_observed_and_writable(self):
         fake = FakeReceiver()
         fake.mode = "0212"
         result = fake.controller().observe()
         self.assertEqual(result["mode"], "ECO MODE 1")
-        self.assertNotIn("ECO MODE 1", result["mode_actions"])
+        self.assertIn("ECO MODE 1", result["mode_actions"])
         self.assertTrue(all(c.startswith("?") for c in fake.commands))
 
 
