@@ -3722,9 +3722,17 @@ async function changePioneerOutput(action, target) {
       : action === "input" ? receiver?.input_code === target : receiver?.muted === target);
 }
 
+async function changePioneerPower(target) {
+  if (typeof pioneerState?.power !== "boolean" ||
+      !pioneerState.power_actions?.includes(target ? "on" : "off")) return;
+  await changePioneer({action: "power", target, expected_power: pioneerState.power},
+    (receiver) => receiver?.power === target);
+}
+
 async function changePioneer(action, confirmed) {
   if (pioneerPending || !localPioneerActionsAllowed() ||
-      pioneerState?.state !== "available") return;
+      (action.action !== "power" && pioneerState?.state !== "available") ||
+      (action.action === "power" && typeof pioneerState?.power !== "boolean")) return;
   const before = pioneerState;
   let verified = false;
   pioneerPending = true;
@@ -3739,9 +3747,11 @@ async function changePioneer(action, confirmed) {
       },
       body: JSON.stringify({
         ...action,
-        expected_mode_code: before.mode_code,
-        expected_input_code: before.input_code,
-        expected_volume_code: before.volume_code,
+        ...(action.action === "power" ? {} : {
+          expected_mode_code: before.mode_code,
+          expected_input_code: before.input_code,
+          expected_volume_code: before.volume_code,
+        }),
       }),
       timeoutMs: 18000,
     });
@@ -3843,6 +3853,14 @@ function pioneerListeningCard(output) {
   refresh.disabled = pioneerPending || !backendAllowed();
   refresh.addEventListener("click", refreshPioneer);
   card.append(refresh);
+  if (typeof report?.power === "boolean" && localPioneerActionsAllowed() &&
+      report.power_actions?.includes(report.power ? "off" : "on")) {
+    const powerButton = element("button", "secondary-button", report.power ? "Standby" : "Einschalten");
+    powerButton.type = "button";
+    powerButton.disabled = pioneerPending;
+    powerButton.addEventListener("click", () => changePioneerPower(!report.power));
+    card.append(powerButton);
+  }
   if (report?.state === "available" && localPioneerActionsAllowed()) {
     const code = report.volume_code;
     const limit = report.volume_increase_limit_code;

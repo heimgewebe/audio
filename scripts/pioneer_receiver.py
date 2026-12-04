@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import datetime as dt
 import ipaddress
+import os
+import pathlib
+import tempfile
+import fcntl
 import re
 import socket
 import subprocess
@@ -60,8 +64,8 @@ def resolve_host(host: str) -> str:
 
 
 class Session:
-    def __init__(self, address: str):
-        self.socket = socket.create_connection((address, PORT), timeout=1.0)
+    def __init__(self, address: str, port: int = PORT):
+        self.socket = socket.create_connection((address, port), timeout=1.0)
         self.buffer = b""
         self.deadline = time.monotonic() + 6.0
 
@@ -71,8 +75,8 @@ class Session:
     def __exit__(self, *_args):
         self.socket.close()
 
-    def request(self, command: str, pattern: str) -> str | None:
-        end = min(self.deadline, time.monotonic() + QUERY_TIMEOUT)
+    def request(self, command: str, pattern: str, *, timeout: float = QUERY_TIMEOUT) -> str | None:
+        end = min(self.deadline, time.monotonic() + timeout)
         if end <= time.monotonic():
             return None
         self.socket.settimeout(max(0.001, end - time.monotonic()))
@@ -203,18 +207,71 @@ def speaker_diagnosis(receiver: dict, telemetry: dict | None) -> dict:
             "fault_location": "not_established", "checks": checks}
 
 
+def claim_boot_wake(state_directory: pathlib.Path, boot_id: str) -> bool:
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_id):
+        raise ReceiverError("Ungültige Boot-ID.")
+    if not state_directory.is_absolute() or not state_directory.is_dir():
+        raise ReceiverError("Boot-Wake benötigt ein systemd StateDirectory.")
+    marker = state_directory / "pioneer-wake-boot-id"
+    lock_path = state_directory / "pioneer-wake.lock"
+    with lock_path.open("a", encoding="ascii") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if marker.read_text(encoding="ascii").strip() == boot_id:
+                return False
+        except FileNotFoundError:
+            pass
+        fd, tmp = tempfile.mkstemp(prefix=".pioneer-wake-", dir=state_directory)
+        try:
+            with os.fdopen(fd, "w", encoding="ascii") as output:
+                output.write(boot_id + "\n")
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(tmp, marker)
+            dir_fd = os.open(state_directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        return True
+
+
+def wake_once_at_boot(receiver, perform_action, state_directory: pathlib.Path,
+                      boot_id: str, *, monotonic=time.monotonic, sleep=time.sleep) -> dict:
+    if not receiver.host:
+        return {"status": "disabled"}
+    if not claim_boot_wake(state_directory, boot_id):
+        return {"status": "already_claimed"}
+    deadline = monotonic() + 45
+    while monotonic() < deadline:
+        observed = receiver.observe()
+        if observed.get("power") is True:
+            return {"status": "already_on"}
+        if observed.get("state") == "standby" and observed.get("power") is False:
+            # One explicit invocation. On uncertainty, do not replay this boot.
+            result = perform_action({"action": "power", "target": True, "expected_power": False})
+            return {"status": "verified" if result.get("status") == "verified" else "unconfirmed"}
+        sleep(2)
+    return {"status": "unavailable"}
+
+
 class PioneerReceiver:
-    def __init__(self, host: str = "", *, resolver=resolve_host, session_factory=Session):
+    def __init__(self, host: str = "", *, resolver=resolve_host, session_factory=Session,
+                 power_session_factory=None):
         self.host = host.strip()
         self._resolve = resolver
         self._session = session_factory
+        self._power_session = power_session_factory or (lambda address: Session(address, 23))
         self._lock = threading.Lock()
 
     @staticmethod
     def _base(state: str) -> dict:
         return {"kind": "audio_pioneer_state", "state": state,
                 "observed_at": _time(), "acoustic_output": "not_observed",
-                "power": None, "volume_code": None, "volume_db": None, "muted": None,
+                "power": None, "power_actions": [], "volume_code": None, "volume_db": None, "muted": None,
                 "input_code": None, "input_name": None, "input_options": [],
                 "input_switch_limit_code": MAX_INPUT_SWITCH_CODE,
                 "mode_code": None, "mode": None,
@@ -240,6 +297,7 @@ class PioneerReceiver:
             if power is None:
                 return self._base("unavailable")
             state["power"] = power == "0"
+            state["power_actions"] = ["on", "off"]
             if not state["power"]:
                 state["state"] = "standby"
                 return state
@@ -290,6 +348,59 @@ class PioneerReceiver:
             return self._read(self._resolve(self.host))
         except (OSError, ReceiverError):
             return self._base("unavailable")
+        finally:
+            self._lock.release()
+
+    def set_power(self, payload: dict) -> dict:
+        if (set(payload) != {"action", "target", "expected_power"}
+                or payload["action"] != "power"
+                or type(payload["target"]) is not bool
+                or type(payload["expected_power"]) is not bool):
+            raise ReceiverError("Ungültige Receiver-Power-Aktion.")
+        if not self.host:
+            raise ReceiverError("Receiver-Integration ist deaktiviert.")
+        if not self._lock.acquire(blocking=False):
+            raise ReceiverError("Receiver-Zugriff läuft bereits.")
+        try:
+            address = self._resolve(self.host)
+            target = payload["target"]
+            # Use port 23, verified on VSX-830 in standby. Query and command
+            # share the same session; do not send a blind command to an unknown device.
+            before = None
+            try:
+                with self._power_session(address) as session:
+                    raw = session.request("?P", r"PWR[01]")
+                    if raw is None:
+                        raise ReceiverError("Receiver-Power-Zustand unbekannt.")
+                    before = raw == "PWR0"
+                    if before != payload["expected_power"]:
+                        raise ReceiverError("Receiver-Zustand geändert; neu lesen.")
+                    if before == target:
+                        observed = self._base("partial" if target else "standby")
+                        observed.update(power=target, power_actions=["on", "off"])
+                        return {"kind": "audio_pioneer_action", "status": "verified",
+                                "changed": False, "receiver": observed}
+                    try:
+                        session.request("PO" if target else "PF", r"PWR[01]", timeout=3.0)
+                    except (OSError, ReceiverError):
+                        pass
+            except OSError as error:
+                if before is None:
+                    raise ReceiverError("Receiver-Power-Verbindung nicht verfügbar.") from error
+            # Independently poll only; never send a second power command.
+            for _ in range(6):
+                time.sleep(0.75)
+                try:
+                    with self._session(address) as session:
+                        raw = session.request("?P", r"PWR[01]")
+                    if raw == ("PWR0" if target else "PWR1"):
+                        observed = self._base("partial" if target else "standby")
+                        observed.update(power=target, power_actions=["on", "off"])
+                        return {"kind": "audio_pioneer_action", "status": "verified",
+                                "changed": True, "receiver": observed}
+                except (OSError, ReceiverError):
+                    continue
+            raise ReceiverError("Power-Ergebnis nicht bestätigt; neu lesen.")
         finally:
             self._lock.release()
 

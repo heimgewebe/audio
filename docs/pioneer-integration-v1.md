@@ -25,7 +25,7 @@ adapter. A hostname must resolve unambiguously to private IPv4 via bounded
   Decreases from higher device settings remain possible. Unmute requires
   a known volume no higher than that reference. This is not an SPL safety
   guarantee. No automatic volume increase or unmute. The adapter does not
-  change speaker trims, calibration, power or test tones.
+  change speaker trims, calibration or test tones.
   Physical input selection requires a freshly observed target name, mute
   and a volume no higher than code 101 (-30 dB). It verifies volume and
   mute unchanged, allows input-specific listening mode and never un-mutes.
@@ -52,3 +52,17 @@ requires the actual enabled release, real endpoint readback, local mode
 action/readback, browser use, and graceful offline operation. Acoustic
 acceptance remains physical. No auto-power or auto-volume profile effects
 are introduced in this first increment.
+
+## Power and boot wake
+
+Local authenticated power actions use exactly action=power, target (boolean),
+expected_power (boolean). A fresh power query and explicit PO/PF use the same
+port-23 session; independent port-8102 queries verify the result. No toggle,
+blind replay, automatic power-off, volume/input change or automatic unmute.
+Host opt-in AUDIO_PIONEER_WAKE_ON_BOOT=1 in audio-pioneer.env enables a bounded
+once-per-kernel-boot wake in the existing managed user service (linger enabled
+on Heim-PC). The boot ID is atomically persisted in StateDirectory before any
+effect; restart/deploy cannot wake it again during the same boot. Network
+unavailability is bounded; no write on unknown power. Standby consumption
+may increase; the receiver's own power-on volume setting remains in effect.
+Actual cold boot and device power readback are separate acceptance checks.
