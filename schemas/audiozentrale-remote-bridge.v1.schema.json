@@ -106,6 +106,7 @@
         "fixed_api_routes": {
           "const": [
             "/api/v1/health",
+            "/api/v1/pioneer",
             "/api/v1/telemetry",
             "/api/v1/replay",
             "/api/v1/whale/lesson",

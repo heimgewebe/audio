@@ -69,6 +69,13 @@ if _LESSON_SPEC is None or _LESSON_SPEC.loader is None:
 WHALE_LESSON = importlib.util.module_from_spec(_LESSON_SPEC)
 sys.modules[_LESSON_SPEC.name] = WHALE_LESSON
 _LESSON_SPEC.loader.exec_module(WHALE_LESSON)
+_PIONEER_SPEC = importlib.util.spec_from_file_location(
+    "audio_control_pioneer_receiver", ROOT / "scripts" / "pioneer_receiver.py"
+)
+if _PIONEER_SPEC is None or _PIONEER_SPEC.loader is None:
+    raise RuntimeError("Pioneer-Adapter kann nicht geladen werden.")
+PIONEER = importlib.util.module_from_spec(_PIONEER_SPEC)
+_PIONEER_SPEC.loader.exec_module(PIONEER)
 _LIVE_TELEMETRY_MODULE: Any | None = None
 _LIVE_TELEMETRY_IMPORT_ERROR: BaseException | None = None
 _LIVE_TELEMETRY_IMPORT_LOCK = threading.Lock()
@@ -3228,6 +3235,7 @@ class AudioControl:
         self.cache_seconds = cache_seconds
         self.clock = clock
         self.operating_mode_state_path = operating_mode_state_path
+        self.pioneer = PIONEER.PioneerReceiver(os.environ.get("AUDIO_PIONEER_HOST", ""))
         self._cache_lock = threading.Lock()
         self._truth_sequence = 0
         self._snapshot_lock = threading.Lock()
@@ -3283,6 +3291,19 @@ class AudioControl:
             raise ControlError(
                 "Live-Telemetrie lieferte keinen lesbaren Zustand."
             ) from error
+
+    def pioneer_state(self) -> dict[str, Any]:
+        return self.pioneer.observe()
+
+    def perform_pioneer_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._action_lock.acquire(blocking=False):
+            raise ActionBusy("Eine andere Audioaktion läuft bereits.")
+        try:
+            return self.pioneer.set_mode(payload)
+        except PIONEER.ReceiverError as error:
+            raise ControlError(str(error)) from error
+        finally:
+            self._action_lock.release()
 
     def _doctor(self) -> tuple[str, dict[str, Any], str | None]:
         try:
@@ -6190,6 +6211,8 @@ class AudioControl:
                 "whale_control": True,
                 "profile_apply": False,
                 "operating_mode_transition": True,
+                "pioneer_read": True,
+                "pioneer_control": bool(self.pioneer.host),
                 "recording_control": recording_status == "ok",
                 "h2_material_control": True,
                 "dauersong_control": dauersong_status == "ok",
@@ -7095,6 +7118,17 @@ class AudioControlHandler(BaseHTTPRequestHandler):
                 head_only=head_only,
             )
             return
+        if parsed.path == f"/api/{API_VERSION}/pioneer":
+            if parsed.query:
+                self._send_error_json(
+                    HTTPStatus.BAD_REQUEST, "invalid_query",
+                    "Der Receiver-Endpunkt akzeptiert keine Query.", head_only=head_only,
+                )
+                return
+            self._send_json(
+                HTTPStatus.OK, self.server.controller.pioneer_state(), head_only=head_only
+            )
+            return
         if parsed.path == f"/api/{API_VERSION}/health":
             if parsed.query:
                 self._send_error_json(
@@ -7603,6 +7637,7 @@ class AudioControlHandler(BaseHTTPRequestHandler):
                 f"/api/{API_VERSION}/actions/dauersong",
                 f"/api/{API_VERSION}/actions/recording",
                 f"/api/{API_VERSION}/actions/operating-mode",
+                f"/api/{API_VERSION}/actions/pioneer",
                 f"/api/{API_VERSION}/actions/h2",
             }
             or parsed.query
@@ -7713,6 +7748,8 @@ class AudioControlHandler(BaseHTTPRequestHandler):
                 result = self.server.controller.perform_dauersong_action(payload)
             elif parsed.path == f"/api/{API_VERSION}/actions/operating-mode":
                 result = self.server.controller.perform_operating_mode_transition(payload)
+            elif parsed.path == f"/api/{API_VERSION}/actions/pioneer":
+                result = self.server.controller.perform_pioneer_action(payload)
             else:
                 result = self.server.controller.perform_whale_action(payload)
         except ActionBusy as error:
@@ -8011,6 +8048,7 @@ def validate_repository_contract(*, require_live_telemetry: bool = True) -> dict
     required_action_endpoints = {
         "/api/v1/actions/dauersong",
         "/api/v1/actions/operating-mode",
+        "/api/v1/actions/pioneer",
         "/api/v1/actions/recording",
         "/api/v1/actions/h2",
         "/api/v1/actions/whale",

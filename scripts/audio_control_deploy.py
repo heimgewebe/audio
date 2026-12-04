@@ -194,6 +194,12 @@ PROFILE_TRANSITION_CRITICAL_RELEASE_FILES = (
     PROFILE_TRANSITION_RELEASE_SENTINEL,
 )
 
+PIONEER_RELEASE_SENTINEL = "tests/test_pioneer_receiver.py"
+PIONEER_CRITICAL_RELEASE_FILES = (
+    "scripts/pioneer_receiver.py",
+    PIONEER_RELEASE_SENTINEL,
+)
+
 BASE_CRITICAL_RELEASE_FILES = (
     "scripts/audio_control.py",
     *H2_INGEST_CRITICAL_RELEASE_FILES,
@@ -1164,6 +1170,8 @@ def critical_release_paths(release: pathlib.Path) -> tuple[str, ...]:
         paths.extend(QOBUZ_RECOVERY_CRITICAL_RELEASE_FILES)
     if (release / QBZD_QCONNECT_RECOVERY_RELEASE_SENTINEL).is_file():
         paths.extend(QBZD_QCONNECT_RECOVERY_CRITICAL_RELEASE_FILES)
+    if (release / PIONEER_RELEASE_SENTINEL).is_file():
+        paths.extend(PIONEER_CRITICAL_RELEASE_FILES)
     paths.extend(relative for relative in RUNTIME_FILES if (release / relative).exists())
     return tuple(dict.fromkeys(paths))
 

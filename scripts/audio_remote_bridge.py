@@ -68,6 +68,7 @@ DEFAULT_PORT = 8766
 BACKEND_HOST = "127.0.0.1"
 BACKEND_PORT = 8765
 BACKEND_TIMEOUT_SECONDS = 6.0
+PIONEER_BACKEND_TIMEOUT_SECONDS = 10.0
 # Recorder stop may spend up to 45 s in the bounded recorder action and then
 # verify the final WAV plus optional Roland MIDI, each with a 30 s bound.
 # The bridge must outlive that backend contract so a successful stop cannot be
@@ -155,6 +156,7 @@ AUDIO_STATIC_ROUTES = frozenset(
 FIXED_API_ROUTES = frozenset(
     {
         "/api/v1/health",
+        "/api/v1/pioneer",
         "/api/v1/telemetry",
         "/api/v1/replay",
         "/api/v1/whale/lesson",
@@ -1021,6 +1023,9 @@ def read_backend_response(target: str, incoming_headers: Any) -> tuple[int, list
         backend_timeout_seconds = h2_library_backend_timeout_seconds()
     elif target == "/api/v1/h2/library/budget":
         backend_timeout_seconds = H2_LIBRARY_BUDGET_BACKEND_TIMEOUT_SECONDS
+    elif target == "/api/v1/pioneer":
+        # DNS + connect + bounded receiver query session.
+        backend_timeout_seconds = PIONEER_BACKEND_TIMEOUT_SECONDS
     else:
         backend_timeout_seconds = BACKEND_TIMEOUT_SECONDS
     connection = http.client.HTTPConnection(

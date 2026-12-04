@@ -809,6 +809,11 @@ class BridgeHTTPTests(unittest.TestCase):
                 [("Content-Type", "application/json; charset=utf-8")],
                 b"not-json",
             ),
+            "/api/v1/pioneer": (
+                200,
+                [("Content-Type", "application/json; charset=utf-8")],
+                b'{"kind":"audio_pioneer_state","state":"available","acoustic_output":"not_observed"}',
+            ),
             "/api/v1/recordings": (
                 200,
                 [("Content-Type", "application/json; charset=utf-8")],
@@ -1270,6 +1275,16 @@ class BridgeHTTPTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 response, _headers, _body = self.request("GET", invalid)
                 self.assertEqual(response, 404)
+        self.assertEqual(len(FakeBackendHandler.records), before)
+
+    def test_pioneer_remote_read_does_not_grant_remote_write(self):
+        status, headers, body = self.request("GET", "/api/v1/pioneer")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Audio-Remote-Bridge"], "read-only-v1")
+        self.assertEqual(json.loads(body)["acoustic_output"], "not_observed")
+        before = len(FakeBackendHandler.records)
+        status, _headers, _body = self.request("POST", "/api/v1/actions/pioneer")
+        self.assertEqual(status, 405)
         self.assertEqual(len(FakeBackendHandler.records), before)
 
     def test_invalid_backend_json_is_not_forwarded(self):

@@ -2742,7 +2742,8 @@ class AudioControlTests(unittest.TestCase):
         self.assertIn('fetchJson("/api/v1/actions/recording"', javascript)
         self.assertIn('fetchJson("/api/v1/actions/whale"', javascript)
         self.assertIn('fetchJson("/api/v1/actions/operating-mode"', javascript)
-        self.assertEqual(javascript.count("/api/v1/actions/"), 5)
+        self.assertIn('fetchJson("/api/v1/actions/pioneer"', javascript)
+        self.assertEqual(javascript.count("/api/v1/actions/"), 6)
 
     def test_static_surface_prioritizes_compact_functional_controls(self):
         html = (ROOT / "ui" / "index.html").read_text()
@@ -3029,7 +3030,8 @@ class AudioControlTests(unittest.TestCase):
         self.assertIn('fetchJson("/api/v1/actions/recording"', javascript)
         self.assertIn('fetchJson("/api/v1/actions/whale"', javascript)
         self.assertIn('fetchJson("/api/v1/actions/operating-mode"', javascript)
-        self.assertEqual(javascript.count("/api/v1/actions/"), 5)
+        self.assertIn('fetchJson("/api/v1/actions/pioneer"', javascript)
+        self.assertEqual(javascript.count("/api/v1/actions/"), 6)
         self.assertIn("state.replayPlaying", javascript)
         self.assertIn("stopReplay", javascript)
 
@@ -4429,6 +4431,36 @@ class AudioControlInMemoryHTTPTests(unittest.TestCase):
         self.assertEqual(report["status"], "ready")
         self.assertEqual(report["target_mode"], "qobuz-reference")
         self.assertTrue(self.mode_state_path.is_file())
+
+    def test_pioneer_get_and_local_action_boundary(self):
+        observed = {"kind": "audio_pioneer_state", "state": "available",
+                    "acoustic_output": "not_observed"}
+        result = {"kind": "audio_pioneer_action", "status": "verified"}
+        with mock.patch.object(self.controller.pioneer, "observe", return_value=observed) as read:
+            status, _headers, body = self.request("GET", "/api/v1/pioneer")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), observed)
+            status, _headers, _body = self.request("GET", "/api/v1/pioneer?refresh=1")
+            self.assertEqual(status, 400)
+            read.assert_called_once_with()
+        action = {"mode": "STEREO", "expected_mode_code": "0701",
+                  "expected_input_code": "04", "expected_volume_code": 82}
+        body = json.dumps(action).encode()
+        headers = {"Content-Type": "application/json",
+                   "Origin": "http://127.0.0.1:8765",
+                   "X-Audio-Control-Token": "memory-token"}
+        with mock.patch.object(self.controller.pioneer, "set_mode", return_value=result) as write:
+            for bad_headers in (dict(headers, Origin="https://invalid.example"),
+                                dict(headers, **{"X-Audio-Control-Token": "bad-token"})):
+                status, _headers, _body = self.request(
+                    "POST", "/api/v1/actions/pioneer", body=body, headers=bad_headers)
+                self.assertEqual(status, 403)
+            write.assert_not_called()
+            status, _headers, response = self.request(
+                "POST", "/api/v1/actions/pioneer", body=body, headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(response), result)
+            write.assert_called_once_with(action)
 
     def test_action_rejects_bad_origin_token_and_content_type(self):
         body = json.dumps({"operation": "start", "mode": "realistic"}).encode()

@@ -142,5 +142,7 @@ zusätzlich, indem sie Rate und Kennzeichnung nur bei aktuell beobachteter
 QBZD-Wiedergabe freigibt. Connected, ready, prepared oder pausiert reichen
 nicht.
 
-Pioneer und Bluetooth bleiben read-only. Fehlende physische Fakten werden als
-offen gezeigt und nicht aus Softwarebeobachtung abgeleitet.
+Bluetooth bleibt read-only. Der Pioneer besitzt einen separat abgefragten
+IP-Zustand und lokal eine eng begrenzte, rückleseverifizierte Hörmoduswahl.
+Fehlende physische Fakten werden als offen gezeigt und nicht aus
+Softwarebeobachtung abgeleitet. Siehe [Pioneer-Integration](pioneer-integration-v1.md).

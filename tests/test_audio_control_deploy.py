@@ -26,6 +26,7 @@ class AudioControlDeployTests(unittest.TestCase):
         created_at: int = 1,
         profile_transition: bool = False,
         recorder_binding: bool = False,
+        pioneer: bool = False,
     ) -> None:
         files = {
             "scripts/audio_control.py": b"print('control h2_material_control')\n",
@@ -110,6 +111,11 @@ class AudioControlDeployTests(unittest.TestCase):
                     MODULE.PROFILE_TRANSITION_RELEASE_SENTINEL: b"import unittest\n",
                 }
             )
+        if pioneer:
+            files.update({
+                "scripts/pioneer_receiver.py": b"# Pioneer adapter\n",
+                MODULE.PIONEER_RELEASE_SENTINEL: b"import unittest\n",
+            })
         for relative, payload in files.items():
             target = release / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -792,6 +798,24 @@ class AudioControlDeployTests(unittest.TestCase):
                         MODULE.DeployError, "Kritische Releasedatei"
                     ):
                         MODULE.release_hashes(release)
+
+    def test_pioneer_runtime_closure_is_versioned_and_legacy_safe(self):
+        commit = "d" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            legacy = pathlib.Path(directory) / "legacy"
+            current = pathlib.Path(directory) / "current"
+            self.write_release(legacy, commit)
+            self.write_release(current, commit, pioneer=True)
+            legacy_marker = MODULE.verify_release_marker(legacy, expected_commit=commit)
+            self.assertNotIn("scripts/pioneer_receiver.py", legacy_marker["critical_sha256"])
+            current_marker = MODULE.verify_release_marker(current, expected_commit=commit)
+            self.assertTrue(set(MODULE.PIONEER_CRITICAL_RELEASE_FILES).issubset(
+                current_marker["critical_sha256"]))
+            (current / "scripts/pioneer_receiver.py").unlink()
+            with self.assertRaisesRegex(MODULE.DeployError, "Kritische Releasedatei"):
+                MODULE.release_hashes(current)
+            with self.assertRaisesRegex(MODULE.DeployError, "Gebundene Releasedatei"):
+                MODULE.verify_release_marker(current, expected_commit=commit)
 
     def test_recorder_bound_level_runtime_closure_is_versioned_and_legacy_safe(self):
         expected = set(MODULE.RECORDER_BOUND_LEVEL_CRITICAL_RELEASE_FILES)

@@ -3679,6 +3679,121 @@ function readOnlyListeningCard(id, title, detail, observed) {
   return card;
 }
 
+let pioneerState = null;
+let pioneerPending = false;
+
+function localPioneerActionsAllowed() {
+  return Boolean(
+    directLoopbackControlOrigin() && backendAllowed() &&
+    state.remoteBridgeProjection !== true &&
+    state.snapshot?.capabilities?.pioneer_control === true &&
+    typeof state.snapshot?.service?.action_token === "string" &&
+    state.snapshot.service.action_token.length >= 16
+  );
+}
+
+async function refreshPioneer() {
+  if (pioneerPending || !backendAllowed()) return;
+  pioneerPending = true;
+  pioneerState = null;
+  renderOperatingModeCards();
+  try {
+    const report = await fetchJson("/api/v1/pioneer");
+    if (report?.kind !== "audio_pioneer_state") throw new Error("Receiver-Antwort ungültig.");
+    pioneerState = report;
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : "Receiver nicht lesbar.");
+  } finally {
+    pioneerPending = false;
+    renderOperatingModeCards();
+  }
+}
+
+async function changePioneerMode(mode) {
+  if (pioneerPending || !localPioneerActionsAllowed() ||
+      pioneerState?.state !== "available" || !pioneerState.mode_actions?.includes(mode)) return;
+  const before = pioneerState;
+  pioneerPending = true;
+  pioneerState = null;
+  renderOperatingModeCards();
+  try {
+    const result = await fetchJson("/api/v1/actions/pioneer", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Audio-Control-Token": state.snapshot.service.action_token,
+      },
+      body: JSON.stringify({
+        mode,
+        expected_mode_code: before.mode_code,
+        expected_input_code: before.input_code,
+        expected_volume_code: before.volume_code,
+      }),
+      timeoutMs: 18000,
+    });
+    if (result?.kind !== "audio_pioneer_action" || result.status !== "verified" ||
+        result.receiver?.mode !== mode) throw new Error("Receiver-Änderung nicht bestätigt.");
+    pioneerState = result.receiver;
+    showNotice("Hörmodus vom Receiver bestätigt; keine akustische Abnahme.", "success");
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : "Receiver-Änderung unklar.");
+  } finally {
+    pioneerPending = false;
+    renderOperatingModeCards();
+  }
+}
+
+function pioneerListeningCard(output) {
+  const report = pioneerState;
+  const card = readOnlyListeningCard(
+    "pioneer", "Pioneer / Lautsprecher",
+    "Receiver-Zustand und physische Ausgabe sind getrennte Nachweise.",
+    false,
+  );
+  if (state.snapshot?.capabilities?.pioneer_read !== true) return card;
+  const top = card.querySelector(".status-pill");
+  if (top) {
+    top.textContent = pioneerPending ? "liest …" : report?.state === "available"
+      ? "zuletzt gelesen" : report?.state === "standby" ? "Standby"
+      : report?.state === "disabled" ? "nicht konfiguriert"
+      : report ? "Zustand offen" : "noch nicht gelesen";
+  }
+  const meta = card.querySelector(".card-meta");
+  if (meta) meta.textContent = "IP-Readback · kein akustischer Nachweis";
+  if (report?.observed_at) appendText(card, "small", "", formatTimestamp(report.observed_at));
+  if (report?.state === "available" || report?.state === "partial") {
+    appendText(card, "p", "", "Hörmodus: " + (report.mode || "unbekannt"));
+    appendText(card, "p", "", "Eingang: " + (report.input_code || "unbekannt") +
+      " · Lautstärkecode: " + (Number.isInteger(report.volume_code) ? report.volume_code : "unbekannt") +
+      " · " + (report.muted === true ? "stumm" : report.muted === false ? "nicht stumm" : "Stummstatus offen"));
+    if (report.mcacc) appendText(card, "p", "", "MCACC: M" + report.mcacc);
+    const channels = report.channel_levels_db || {};
+    const labels = { front_left: "Front L", front_right: "Front R", center: "Center",
+      surround_left: "Surround L", surround_right: "Surround R" };
+    for (const [key, label] of Object.entries(labels)) {
+      if (Number.isFinite(channels[key])) appendText(card, "small", "", label + ": " + channels[key] + " dB");
+    }
+  }
+  const refresh = element("button", "secondary-button", "Receiver lesen");
+  refresh.type = "button";
+  refresh.disabled = pioneerPending || !backendAllowed();
+  refresh.addEventListener("click", refreshPioneer);
+  card.append(refresh);
+  if (report?.state === "available" && localPioneerActionsAllowed()) {
+    for (const mode of ["STEREO", "PURE DIRECT"]) {
+      if (!report.mode_actions?.includes(mode)) continue;
+      const button = element("button", "secondary-button", mode);
+      button.type = "button";
+      button.disabled = pioneerPending || report.mode === mode;
+      button.addEventListener("click", () => changePioneerMode(mode));
+      card.append(button);
+    }
+  } else if (report?.state === "available") {
+    appendText(card, "small", "", "Hörmoduswahl derzeit nur lokal am Heim-PC.");
+  }
+  return card;
+}
+
 function renderOperatingModeCards() {
   const target = byId("listening-profiles");
   if (!target || !state.snapshot) return;
@@ -3689,14 +3804,7 @@ function renderOperatingModeCards() {
   const outputs = projection.read_only_outputs || {};
   target.replaceChildren(
     ...modes.map((mode) => operatingModeCard(mode, projection)),
-    readOnlyListeningCard(
-      "pioneer",
-      "Pioneer / Lautsprecher",
-      outputs.pioneer?.physical_connection === true
-        ? "Physische Verbindung belegt; Eingang, Hörmodus und Pegel bleiben separate Vor-Ort-Wahrheit."
-        : "MOTU-Ausgangspfad vorgesehen; Receiver-Eingang, Hörmodus und Pegel sind vor Ort zu bestätigen.",
-      outputs.pioneer?.software_observed === true,
-    ),
+    pioneerListeningCard(outputs.pioneer),
     readOnlyListeningCard(
       "bluetooth",
       "Bluetooth / 1MII",
