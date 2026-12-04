@@ -10,6 +10,8 @@ import threading
 import time
 
 PORT = 8102
+MAX_LOCAL_INCREASE_CODE = 161  # 0 dB reference, not a physical SPL limit
+MAX_LOCAL_STEP_CODES = 2       # 1 dB per explicit action
 QUERY_TIMEOUT = 0.45
 MAX_REPLY_BYTES = 8192
 MAX_LINES = 64
@@ -208,9 +210,11 @@ class PioneerReceiver:
     def _base(state: str) -> dict:
         return {"kind": "audio_pioneer_state", "state": state,
                 "observed_at": _time(), "acoustic_output": "not_observed",
-                "power": None, "volume_code": None, "muted": None,
+                "power": None, "volume_code": None, "volume_db": None, "muted": None,
                 "input_code": None, "mode_code": None, "mode": None,
-                "mcacc": None, "channel_levels_db": {}, "mode_actions": []}
+                "mcacc": None, "channel_levels_db": {}, "mode_actions": [],
+                "output_actions": [], "volume_increase_limit_code": MAX_LOCAL_INCREASE_CODE,
+                "volume_step_codes": MAX_LOCAL_STEP_CODES}
 
     @staticmethod
     def _field(session, command, pattern, prefix):
@@ -236,6 +240,8 @@ class PioneerReceiver:
                          muted=None if mute is None else mute == "0",
                          input_code=source, mode_code=mode,
                          mode=MODES.get(mode, "UNKNOWN") if mode else None)
+            if state["volume_code"] is not None and state["volume_code"] > 0:
+                state["volume_db"] = (state["volume_code"] - 161) / 2
             if detailed:
                 memory = field(session, "?MC", r"MC[1-6]", "MC")
                 state["mcacc"] = memory
@@ -248,6 +254,7 @@ class PioneerReceiver:
             if all(state[key] is not None for key in core):
                 state["state"] = "available"
                 state["mode_actions"] = list(MODE_COMMANDS)
+                state["output_actions"] = ["volume", "mute"]
             return state
 
     def observe(self) -> dict:
@@ -263,13 +270,38 @@ class PioneerReceiver:
             self._lock.release()
 
     def set_mode(self, payload: dict) -> dict:
-        if not self.host:
-            raise ReceiverError("Receiver-Integration ist deaktiviert.")
         if set(payload) != {"mode", "expected_mode_code", "expected_input_code", "expected_volume_code"}:
             raise ReceiverError("Ungültige Receiver-Aktion.")
         mode = payload["mode"]
         if not isinstance(mode, str) or mode not in MODE_COMMANDS:
             raise ReceiverError("Hörmodus nicht freigegeben.")
+        command, target = MODE_COMMANDS[mode]
+        return self._apply(payload, "mode_code", target, command, r"SR[0-9]{4}")
+
+    def set_output(self, payload: dict) -> dict:
+        if set(payload) != {"action", "target", "expected_mode_code", "expected_input_code",
+                            "expected_volume_code", "expected_muted"}:
+            raise ReceiverError("Ungültige Receiver-Ausgabeaktion.")
+        self._validate_preimage(payload)
+        if type(payload["expected_muted"]) is not bool:
+            raise ReceiverError("Ungültiger Stumm-Vorzustand.")
+        action, target = payload["action"], payload["target"]
+        volume = payload["expected_volume_code"]
+        if action == "volume":
+            if (type(target) is not int or not 0 <= target <= 185
+                    or abs(target - volume) > MAX_LOCAL_STEP_CODES
+                    or (target > volume and target > MAX_LOCAL_INCREASE_CODE)
+                    or (target > volume and payload["expected_muted"])):
+                raise ReceiverError("Lautstärkeänderung außerhalb der lokalen Schrittgrenze.")
+            return self._apply(payload, "volume_code", target, f"{target:03d}VL", r"VOL[0-9]{3}")
+        if action == "mute":
+            if type(target) is not bool or (not target and volume > MAX_LOCAL_INCREASE_CODE):
+                raise ReceiverError("Stumm-Aktion ungültig oder Pegel oberhalb der lokalen Freigabe.")
+            return self._apply(payload, "muted", target, "MO" if target else "MF", r"MUT[01]")
+        raise ReceiverError("Receiver-Ausgabeaktion nicht freigegeben.")
+
+    @staticmethod
+    def _validate_preimage(payload: dict) -> None:
         if (not isinstance(payload["expected_mode_code"], str)
                 or not re.fullmatch(r"[0-9]{4}", payload["expected_mode_code"])
                 or not isinstance(payload["expected_input_code"], str)
@@ -277,38 +309,40 @@ class PioneerReceiver:
                 or type(payload["expected_volume_code"]) is not int
                 or not 0 <= payload["expected_volume_code"] <= 185):
             raise ReceiverError("Ungültiger Receiver-Vorzustand.")
+
+    def _apply(self, payload: dict, field: str, target, command: str, pattern: str) -> dict:
+        if not self.host:
+            raise ReceiverError("Receiver-Integration ist deaktiviert.")
+        self._validate_preimage(payload)
+        keys = ("mode_code", "input_code", "volume_code", "muted")
+        expected = tuple(key for key in keys if "expected_" + key in payload)
         if not self._lock.acquire(blocking=False):
             raise ReceiverError("Receiver-Zugriff läuft bereits.")
         try:
             address = self._resolve(self.host)
             before = self._read(address, detailed=False)
             if (before["state"] != "available" or before["power"] is not True
-                    or any(before[k] != payload["expected_" + k] for k in
-                           ("mode_code", "input_code", "volume_code"))):
+                    or any(before[k] != payload["expected_" + k] for k in expected)):
                 raise ReceiverError("Receiver-Zustand geändert oder unbekannt; neu lesen.")
-            command, target = MODE_COMMANDS[mode]
-            if before["mode_code"] == target:
+            if before[field] == target:
                 return {"kind": "audio_pioneer_action", "status": "verified",
                         "changed": False, "receiver": before}
             # Never repeat a possibly applied write. A separate connection reads
             # authoritative state even when the acknowledgement was lost.
             try:
                 with self._session(address) as session:
-                    session.request(command, r"SR[0-9]{4}")
+                    session.request(command, pattern)
             except (OSError, ReceiverError):
                 pass
-            # Allow the device's asynchronous listening-mode update to settle.
-            # This delays only the readback; never sends a second write.
             time.sleep(0.25)
             try:
                 after = self._read(address, detailed=False)
             except (OSError, ReceiverError) as error:
-                raise ReceiverError("Hörmodus-Ergebnis unbekannt; neu lesen, nicht blind wiederholen.") from error
+                raise ReceiverError("Receiver-Ergebnis unbekannt; neu lesen, nicht blind wiederholen.") from error
             if (after["state"] != "available" or after["power"] is not True
-                    or after["mode_code"] != target
-                    or after["input_code"] != before["input_code"]
-                    or after["volume_code"] != before["volume_code"]):
-                raise ReceiverError("Hörmodus nicht eindeutig bestätigt; neu lesen.")
+                    or after[field] != target
+                    or any(after[key] != before[key] for key in keys if key != field)):
+                raise ReceiverError("Receiver-Änderung nicht eindeutig bestätigt; neu lesen.")
             return {"kind": "audio_pioneer_action", "status": "verified",
                     "changed": True, "receiver": after}
         except OSError as error:

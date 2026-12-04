@@ -3304,6 +3304,8 @@ class AudioControl:
         if not self._action_lock.acquire(blocking=False):
             raise ActionBusy("Eine andere Audioaktion läuft bereits.")
         try:
+            if "action" in payload:
+                return self.pioneer.set_output(payload)
             return self.pioneer.set_mode(payload)
         except PIONEER.ReceiverError as error:
             raise ControlError(str(error)) from error

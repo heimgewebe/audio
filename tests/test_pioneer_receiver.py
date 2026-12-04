@@ -24,6 +24,15 @@ class FakeSession:
     def request(self, command, pattern):
         import re
         self.receiver.commands.append(command)
+        if command in ("MO", "MF") or (len(command) == 5 and command.endswith("VL")):
+            if not self.receiver.ignore_write:
+                if command in ("MO", "MF"):
+                    self.receiver.overrides["?M"] = "MUT0" if command == "MO" else "MUT1"
+                else:
+                    self.receiver.overrides["?V"] = "VOL" + command[:3]
+            if self.receiver.lose_ack:
+                raise OSError("ack lost")
+            return self.receiver.overrides.get("?M", "MUT1") if command in ("MO", "MF") else "VOL" + command[:3]
         if command in ("0001SR", "0008SR"):
             if not self.receiver.ignore_write:
                 self.receiver.mode = {"0001SR": "0110", "0008SR": "0701"}[command]
@@ -142,6 +151,98 @@ class SpeakerDiagnosisTests(unittest.TestCase):
         receiver["state"] = "available"
         receiver["channel_levels_db"]["front_right"] = True
         self.assertIsNone(P.speaker_diagnosis(receiver, None)["front_trim_difference_db"])
+
+
+class OutputControlTests(unittest.TestCase):
+    @staticmethod
+    def request(action, target, volume=82, muted=False):
+        return {"action": action, "target": target, "expected_mode_code": "0110",
+                "expected_input_code": "04", "expected_volume_code": volume,
+                "expected_muted": muted}
+
+    def test_db_conversion(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        for code, db in ((0, None), (1, -80.0), (82, -39.5), (161, 0), (185, 12)):
+            fake.overrides["?V"] = f"VOL{code:03d}"
+            self.assertEqual(c.observe()["volume_db"], db)
+
+    def test_volume_absolute_step_and_readback(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        r = c.set_output(self.request("volume", 80))
+        self.assertEqual(r["receiver"]["volume_db"], -40.5)
+        self.assertEqual(fake.commands.count("080VL"), 1)
+        self.assertEqual(r["receiver"]["mode_code"], "0110")
+        self.assertEqual(r["receiver"]["input_code"], "04")
+        self.assertFalse(r["receiver"]["muted"])
+
+    def test_mute_lost_ack_and_explicit_restore(self):
+        fake = FakeReceiver()
+        fake.lose_ack = True
+        c = fake.controller()
+        r = c.set_output(self.request("mute", True))
+        self.assertTrue(r["receiver"]["muted"])
+        self.assertEqual(fake.commands.count("MO"), 1)
+        r = c.set_output(self.request("mute", False, muted=True))
+        self.assertFalse(r["receiver"]["muted"])
+        self.assertEqual(fake.commands.count("MF"), 1)
+
+    def test_noop_does_not_write(self):
+        fake = FakeReceiver()
+        r = fake.controller().set_output(self.request("volume", 82))
+        self.assertFalse(r["changed"])
+        self.assertTrue(all(c.startswith("?") for c in fake.commands))
+
+    def test_invalid_steps_and_muted_increases_are_rejected_before_connection(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        requests = [self.request("volume", 85), self.request("volume", True),
+                    self.request("volume", 162, volume=160),
+                    self.request("volume", 84, muted=True),
+                    self.request("mute", False, volume=162, muted=True),
+                    self.request("mute", 1), self.request("raw", "PO"),
+                    dict(self.request("volume", 80), expected_muted=0)]
+        for request in requests:
+            with self.subTest(request=request), self.assertRaises(P.ReceiverError):
+                c.set_output(request)
+        self.assertEqual(fake.commands, [])
+
+    def test_high_existing_volume_can_be_reduced(self):
+        fake = FakeReceiver()
+        fake.overrides["?V"] = "VOL170"
+        r = fake.controller().set_output(self.request("volume", 168, volume=170))
+        self.assertEqual(r["receiver"]["volume_code"], 168)
+
+    def test_stale_mute_blocks_write(self):
+        fake = FakeReceiver()
+        fake.overrides["?M"] = "MUT0"
+        with self.assertRaises(P.ReceiverError):
+            fake.controller().set_output(self.request("volume", 80))
+        self.assertTrue(all(c.startswith("?") for c in fake.commands))
+
+    def test_unrelated_state_change_during_write_blocks_success(self):
+        fake = FakeReceiver()
+        c = fake.controller()
+        original = FakeSession.request
+
+        def request(session, command, pattern):
+            result = original(session, command, pattern)
+            if command == "080VL":
+                fake.overrides["?F"] = "FN05"
+            return result
+
+        with mock.patch.object(FakeSession, "request", request):
+            with self.assertRaises(P.ReceiverError):
+                c.set_output(self.request("volume", 80))
+        self.assertEqual(fake.commands.count("080VL"), 1)
+
+    def test_failed_output_readback_does_not_repeat(self):
+        fake = FakeReceiver()
+        fake.ignore_write = True
+        with self.assertRaises(P.ReceiverError):
+            fake.controller().set_output(self.request("volume", 80))
+        self.assertEqual(fake.commands.count("080VL"), 1)
 
 
 class PioneerTests(unittest.TestCase):

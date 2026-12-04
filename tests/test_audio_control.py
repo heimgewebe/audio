@@ -4466,6 +4466,21 @@ class AudioControlInMemoryHTTPTests(unittest.TestCase):
             self.assertEqual(json.loads(response), result)
             write.assert_called_once_with(action)
 
+        output = {"action": "volume", "target": 80, "expected_mode_code": "0701",
+                  "expected_input_code": "04", "expected_volume_code": 82,
+                  "expected_muted": False}
+        with mock.patch.object(self.controller.pioneer, "set_output", return_value=result) as write:
+            status, _headers, _body = self.request(
+                "POST", "/api/v1/actions/pioneer", body=json.dumps(output).encode(),
+                headers=dict(headers, **{"X-Audio-Control-Token": "bad-token"}))
+            self.assertEqual(status, 403)
+            write.assert_not_called()
+            status, _headers, response = self.request(
+                "POST", "/api/v1/actions/pioneer", body=json.dumps(output).encode(), headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(response), result)
+            write.assert_called_once_with(output)
+
     def test_action_rejects_bad_origin_token_and_content_type(self):
         body = json.dumps({"operation": "start", "mode": "realistic"}).encode()
         cases = [

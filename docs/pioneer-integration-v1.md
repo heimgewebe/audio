@@ -18,9 +18,16 @@ adapter. A hostname must resolve unambiguously to private IPv4 via bounded
   observations, not live acoustic evidence. Local mode selection uses the
   existing action token/origin/host boundary; the remote bridge remains
   read-only for Pioneer.
-- The adapter does not change volume, input, speaker trims, calibration,
-  power, or test tones; those need separately verified commands and
-  explicit safety contracts. Do not equate reported active channels,
+- Explicit local output actions use the same endpoint with a typed action
+  (volume or mute), target and fresh expected mode/input/volume/mute state.
+  Volume changes are bounded to two raw codes per click (normally 1 dB);
+  increases while muted or beyond the 0 dB reference (code 161) are rejected.
+  Decreases from higher device settings remain possible. Unmute requires
+  a known volume no higher than that reference. This is not an SPL safety
+  guarantee. No automatic volume increase or unmute. The adapter does not
+  change input, speaker trims, calibration, power or test tones.
+  Mute reports the device flag, not measured silence (the receiver has a
+  configurable mute attenuation). Do not equate reported active channels,
   cable continuity or receiver reachability with actual sound output.
 
 The same read endpoint includes a passive speaker diagnosis combining receiver
@@ -28,7 +35,7 @@ readback with the existing live PipeWire device graph. It accepts only fresh,
 complete graph projections and counts directly linked active playback-stream
 links to the unique MOTU sink, not stereo channels or sound. Direct ALSA and
 indirect paths may be absent from this projection. The recorder-bound
-\`audio-levels\` stream is deliberately not used as a playback measurement.
+`audio-levels` stream is deliberately not used as a playback measurement.
 The report separates configured front trim differences from actual acoustic
 levels and provides conditional manual checks for a one-sided analog failure.
 No test tone, capture, routing or hardware mutation is started by diagnosis.
