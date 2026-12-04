@@ -3681,6 +3681,7 @@ function readOnlyListeningCard(id, title, detail, observed) {
 
 let pioneerState = null;
 let pioneerPending = false;
+let pioneerDiagnosisExpanded = false;
 
 function localPioneerActionsAllowed() {
   return Boolean(
@@ -3773,6 +3774,52 @@ function pioneerListeningCard(output) {
     for (const [key, label] of Object.entries(labels)) {
       if (Number.isFinite(channels[key])) appendText(card, "small", "", label + ": " + channels[key] + " dB");
     }
+  }
+  if (report?.diagnosis?.kind === "audio_speaker_diagnosis") {
+    const diagnosis = report.diagnosis;
+    const graph = diagnosis.playback_graph || {};
+    const details = element("details", "pioneer-diagnosis");
+    details.open = pioneerDiagnosisExpanded;
+    details.addEventListener("toggle", () => {
+      if (details.isConnected) pioneerDiagnosisExpanded = details.open;
+    });
+    appendText(details, "summary", "", "Lautsprecherdiagnose");
+    const graphLabels = {
+      motu_sink_observed: "MOTU-Wiedergabeknoten im PipeWire-Graph beobachtet",
+      motu_sink_not_observed: "Kein MOTU-Wiedergabeknoten im vollständigen Graph beobachtet",
+      motu_sink_ambiguous: "Mehrere MOTU-Wiedergabeknoten; Zuordnung offen",
+      unknown: "PipeWire-Graph nicht frisch oder nicht vollständig beobachtet",
+    };
+    appendText(details, "p", "", graphLabels[graph.state] || graphLabels.unknown);
+    if (graph.observed_at) appendText(details, "small", "", formatTimestamp(graph.observed_at));
+    if (Number.isInteger(graph.direct_playback_links)) {
+      appendText(details, "p", "", "Aktive direkte Stream-Links zum MOTU: " +
+        graph.direct_playback_links + " · keine Pegel- oder Kanalzahlmessung.");
+    }
+    if (Number.isFinite(diagnosis.front_trim_difference_db)) {
+      appendText(details, "p", "", "Front-Kanalpegel-Einstellungsdifferenz: " +
+        diagnosis.front_trim_difference_db + " dB (keine akustische Messung).");
+    }
+    appendText(details, "p", "", "Wiedergabepegel nicht gemessen · tatsächlicher Ton und Fehlerort offen.");
+    const labels = {
+      configure_receiver: "Pioneer-Integration am Heim-PC konfigurieren.",
+      check_receiver_standby: "Standby prüfen; bei beabsichtigtem Hören Receiver einschalten.",
+      check_receiver_reachability: "Receiver und Netzwerkverbindung prüfen. Nichterreichbarkeit beweist keinen Audioausfall.",
+      check_receiver_mute: "Stummschaltung am Receiver prüfen.",
+      check_front_trim_difference: "Unterschiedliche Front-Kanalpegel-Einstellungen prüfen, ohne die Kalibrierung zurückzusetzen.",
+      check_motu_connection: "MOTU-Verbindung und PipeWire-Geräte prüfen.",
+      check_graph_observation: "Graphbeobachtung prüfen und Zustand neu lesen.",
+      check_playback_route_if_playing: "Bei laufender Musik die Wiedergaberoute prüfen; direkte ALSA- und indirekte Graphpfade sind hier nicht nachgewiesen.",
+      check_selected_input: "Eingang am Pioneer mit der tatsächlichen Verkabelung abgleichen.",
+      swap_analog_inputs_if_one_side_silent: "Nur bei einseitigem Ausfall: Receiver ausschalten, analoge L/R-Cinch-Eingänge vertauschen. Wandert der Fehler, liegt er im Eingangspfad (Kabel, Quelle oder deren Kontakte).",
+      check_speaker_path_if_silence_stays: "Bleibt dieselbe Lautsprecherseite stumm, Receiver, Lautsprecherkabel und Lautsprecher getrennt prüfen. Kein Werksreset als erster Test.",
+    };
+    const steps = element("ol");
+    for (const code of Array.isArray(diagnosis.checks) ? diagnosis.checks : []) {
+      if (Object.hasOwn(labels, code)) appendText(steps, "li", "", labels[code]);
+    }
+    details.append(steps);
+    card.append(details);
   }
   const refresh = element("button", "secondary-button", "Receiver lesen");
   refresh.type = "button";

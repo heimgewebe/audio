@@ -3293,7 +3293,12 @@ class AudioControl:
             ) from error
 
     def pioneer_state(self) -> dict[str, Any]:
-        return self.pioneer.observe()
+        receiver = self.pioneer.observe()
+        try:
+            telemetry = self.telemetry_snapshot()
+        except ControlError:
+            telemetry = None
+        return {**receiver, "diagnosis": PIONEER.speaker_diagnosis(receiver, telemetry)}
 
     def perform_pioneer_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not self._action_lock.acquire(blocking=False):

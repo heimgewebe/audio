@@ -13,7 +13,7 @@ PORT = 8102
 QUERY_TIMEOUT = 0.45
 MAX_REPLY_BYTES = 8192
 MAX_LINES = 64
-MODES = {"0110": "STEREO", "0701": "PURE DIRECT", "0118": "ADVANCED GAME"}
+MODES = {"0110": "STEREO", "0701": "PURE DIRECT", "0118": "ADVANCED GAME", "0212": "ECO MODE 1"}
 MODE_COMMANDS = {"STEREO": ("0001SR", "0110"), "PURE DIRECT": ("0008SR", "0701")}
 CHANNELS = {"front_left": "L__", "front_right": "R__", "center": "C__",
             "surround_left": "SL_", "surround_right": "SR_"}
@@ -97,6 +97,104 @@ class Session:
 
 def _time() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def speaker_diagnosis(receiver: dict, telemetry: dict | None) -> dict:
+    """Combine passive observations, never infer sound or a cable defect."""
+    graph = {"state": "unknown", "observed_at": None, "motu_sink_state": None,
+             "direct_playback_links": None}
+    # The audio-levels stream is recorder-bound capture, NOT playback.
+    # Only use the live graph, and never turn incomplete graphs into negatives.
+    if isinstance(telemetry, dict) and telemetry.get("running") is True:
+        streams = telemetry.get("streams")
+        if isinstance(streams, list):
+            candidates = [s for s in streams if isinstance(s, dict)
+                          and s.get("id") == "device-graph"]
+            if len(candidates) == 1:
+                stream = candidates[0]
+                value = stream.get("value")
+                age = stream.get("age_ms")
+                limit = stream.get("stale_after_ms")
+                if (stream.get("availability") == "live"
+                        and type(age) in (int, float) and type(limit) in (int, float)
+                        and 0 <= age <= limit <= 8000
+                        and isinstance(stream.get("updated_at"), str)
+                        and isinstance(value, dict) and value.get("truncated") is False
+                        and isinstance(value.get("observed_nodes"), list)
+                        and isinstance(value.get("observed_links"), list)):
+                    nodes = value["observed_nodes"]
+                    links = value["observed_links"]
+                    # Validate the completeness of the bounded node/link projection.
+                    if (value.get("node_count") == len(nodes)
+                            and value.get("link_count") == len(links)
+                            and all(isinstance(n, dict) and type(n.get("id")) is int
+                                    for n in nodes)
+                            and len({n["id"] for n in nodes}) == len(nodes)
+                            and all(isinstance(link, dict)
+                                    and type(link.get("input_node")) is int
+                                    and type(link.get("output_node")) is int
+                                    and isinstance(link.get("state"), str)
+                                    for link in links)):
+                        sinks = [n for n in nodes if n.get("media_class") == "Audio/Sink"
+                                 and isinstance(n.get("name"), str)
+                                 and re.search(r"(?:^|[._\s-])motu[._\s-]+m2(?:[._\s-]|$)",
+                                               n["name"], re.IGNORECASE)]
+                        graph["observed_at"] = stream["updated_at"]
+                        if len(sinks) == 1:
+                            sink = sinks[0]
+                            sources = {n["id"] for n in nodes
+                                       if n.get("media_class") == "Stream/Output/Audio"}
+                            direct = sum(1 for link in links
+                                         if type(link.get("input_node")) is int
+                                         and type(link.get("output_node")) is int
+                                         and link["input_node"] == sink["id"]
+                                         and link["output_node"] in sources
+                                         and link.get("state") == "active")
+                            graph.update(state="motu_sink_observed",
+                                         motu_sink_state=sink.get("state")
+                                         if sink.get("state") in ("running", "idle", "suspended",
+                                                                  "error", "creating") else None,
+                                         direct_playback_links=direct)
+                        elif not sinks:
+                            graph["state"] = "motu_sink_not_observed"
+                        else:
+                            graph["state"] = "motu_sink_ambiguous"
+
+    trims = receiver.get("channel_levels_db")
+    left = trims.get("front_left") if isinstance(trims, dict) else None
+    right = trims.get("front_right") if isinstance(trims, dict) else None
+    difference = None
+    if (receiver.get("state") == "available"
+            and all(type(v) in (int, float) and -12 <= v <= 12 for v in (left, right))):
+        difference = round(abs(left - right), 1)
+    checks = []
+    state = receiver.get("state")
+    if state == "disabled":
+        checks.append("configure_receiver")
+    elif state == "standby":
+        checks.append("check_receiver_standby")
+    elif state != "available":
+        checks.append("check_receiver_reachability")
+    elif receiver.get("muted") is True:
+        checks.append("check_receiver_mute")
+    if difference is not None and difference >= 3:
+        checks.append("check_front_trim_difference")
+    if graph["state"] == "motu_sink_not_observed":
+        checks.append("check_motu_connection")
+    elif graph["state"] != "motu_sink_observed":
+        checks.append("check_graph_observation")
+    elif graph["direct_playback_links"] == 0:
+        checks.append("check_playback_route_if_playing")
+    if state == "available":
+        checks.append("check_selected_input")
+    # These are conditional manual tests, not diagnoses or automatic effects.
+    checks.extend(("swap_analog_inputs_if_one_side_silent",
+                   "check_speaker_path_if_silence_stays"))
+    return {"kind": "audio_speaker_diagnosis", "playback_graph": graph,
+            "receiver_observed_at": receiver.get("observed_at"),
+            "front_trim_difference_db": difference,
+            "playback_levels": "not_measured", "acoustic_output": "not_observed",
+            "fault_location": "not_established", "checks": checks}
 
 
 class PioneerReceiver:
