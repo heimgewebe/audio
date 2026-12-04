@@ -1,0 +1,32 @@
+# Pioneer VSX-830 integration v1
+
+The optional receiver adapter is part of the existing Audio Control service,
+not a second daemon. The device is configured only by the operator on the
+Heim-PC, via the optional user service environment file
+`~/.config/audio-pioneer.env` with `AUDIO_PIONEER_HOST=<private LAN IPv4 or hostname>`.
+Do not commit the site-specific address. An absent configuration disables the
+adapter. A hostname must resolve unambiguously to private IPv4 via bounded
+`getent ahostsv4`. The control protocol uses TCP 8102 without internet exposure.
+
+- GET `/api/v1/pioneer` performs a bounded state read, separately from the
+  global snapshot. It is also available on the existing private read bridge.
+- Local authenticated POST `/api/v1/actions/pioneer` accepts exactly
+  `mode`, `expected_mode_code`, `expected_input_code`, `expected_volume_code`.
+  Only STEREO and PURE DIRECT are currently writable. A fresh preimage and
+  independent post-read are required. No replay of uncertain writes.
+- UI: Hören → Pioneer → Receiver lesen. The displayed values are timestamped
+  observations, not live acoustic evidence. Local mode selection uses the
+  existing action token/origin/host boundary; the remote bridge remains
+  read-only for Pioneer.
+- The adapter does not change volume, input, speaker trims, calibration,
+  power, or test tones; those need separately verified commands and
+  explicit safety contracts. Do not equate reported active channels,
+  cable continuity or receiver reachability with actual sound output.
+
+The adapter uses the Python standard library and the existing systemd
+deployment, not an installed vendor SDK. Tests use synthetic sessions and
+ordinary CI has no real receiver or playback effects. Production acceptance
+requires the actual enabled release, real endpoint readback, local mode
+action/readback, browser use, and graceful offline operation. Acoustic
+acceptance remains physical. No auto-power or auto-volume profile effects
+are introduced in this first increment.

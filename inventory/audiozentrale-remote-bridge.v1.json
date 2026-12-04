@@ -5,7 +5,7 @@
   "status": "runtime-evidence-gated",
   "schema_binding": {
     "path": "schemas/audiozentrale-remote-bridge.v1.schema.json",
-    "sha256": "ac29b45d538546a76b5c1d8c5c3643785bb070e9334c57c39d080a21ee6354fe"
+    "sha256": "f8ba851080bac7cc6aabed781f8e3da911f2263bbe67b851df9f0f7202917618"
   },
   "bridge": {
     "listen_host": "127.0.0.1",
@@ -36,6 +36,7 @@
     ],
     "fixed_api_routes": [
       "/api/v1/health",
+      "/api/v1/pioneer",
       "/api/v1/telemetry",
       "/api/v1/replay",
       "/api/v1/whale/lesson",
