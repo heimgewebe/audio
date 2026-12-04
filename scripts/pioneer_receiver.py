@@ -12,11 +12,15 @@ import time
 PORT = 8102
 MAX_LOCAL_INCREASE_CODE = 161  # 0 dB reference, not a physical SPL limit
 MAX_LOCAL_STEP_CODES = 2       # 1 dB per explicit action
+MAX_INPUT_SWITCH_CODE = 101    # -30 dB reference, not a physical SPL guarantee
+# Bounded physical-input candidates verified by RGB queries on VSX-830.
+PHYSICAL_INPUT_CODES = ("04", "05", "06", "15", "19", "20", "22", "23", "24", "25")
 QUERY_TIMEOUT = 0.45
 MAX_REPLY_BYTES = 8192
 MAX_LINES = 64
 MODES = {"0110": "STEREO", "0701": "PURE DIRECT", "0118": "ADVANCED GAME", "0212": "ECO MODE 1"}
-MODE_COMMANDS = {"STEREO": ("0001SR", "0110"), "PURE DIRECT": ("0008SR", "0701")}
+MODE_COMMANDS = {"STEREO": ("0001SR", "0110"), "PURE DIRECT": ("0008SR", "0701"),
+                 "ECO MODE 1": ("0212SR", "0212")}
 CHANNELS = {"front_left": "L__", "front_right": "R__", "center": "C__",
             "surround_left": "SL_", "surround_right": "SR_"}
 PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -211,7 +215,9 @@ class PioneerReceiver:
         return {"kind": "audio_pioneer_state", "state": state,
                 "observed_at": _time(), "acoustic_output": "not_observed",
                 "power": None, "volume_code": None, "volume_db": None, "muted": None,
-                "input_code": None, "mode_code": None, "mode": None,
+                "input_code": None, "input_name": None, "input_options": [],
+                "input_switch_limit_code": MAX_INPUT_SWITCH_CODE,
+                "mode_code": None, "mode": None,
                 "mcacc": None, "channel_levels_db": {}, "mode_actions": [],
                 "output_actions": [], "volume_increase_limit_code": MAX_LOCAL_INCREASE_CODE,
                 "volume_step_codes": MAX_LOCAL_STEP_CODES}
@@ -220,6 +226,11 @@ class PioneerReceiver:
     def _field(session, command, pattern, prefix):
         reply = session.request(command, pattern)
         return reply[len(prefix):] if reply is not None else None
+
+    @staticmethod
+    def _source_name(session, code: str) -> str | None:
+        reply = session.request("?RGB" + code, r"RGB" + re.escape(code) + r"[01][ -~]{1,32}")
+        return (reply[6:].strip() or None) if reply is not None else None
 
     def _read(self, address: str, *, detailed: bool = True) -> dict:
         state = self._base("partial")
@@ -250,11 +261,24 @@ class PioneerReceiver:
                     level = field(session, "?" + code + "CLV", re.escape(prefix) + r"[0-9]{2}", prefix)
                     if level is not None and 26 <= int(level) <= 74:
                         state["channel_levels_db"][channel] = int(level) * 0.5 - 25
+                # Optional name discovery must not discard core observations.
+                try:
+                    codes = tuple(dict.fromkeys(([source] if source else []) + list(PHYSICAL_INPUT_CODES)))
+                    for code in codes:
+                        name = self._source_name(session, code)
+                        if name is None:
+                            continue
+                        if code == source:
+                            state["input_name"] = name
+                        if code in PHYSICAL_INPUT_CODES:
+                            state["input_options"].append({"code": code, "name": name})
+                except (OSError, ReceiverError):
+                    pass
             core = ("volume_code", "muted", "input_code", "mode_code")
             if all(state[key] is not None for key in core):
                 state["state"] = "available"
                 state["mode_actions"] = list(MODE_COMMANDS)
-                state["output_actions"] = ["volume", "mute"]
+                state["output_actions"] = ["volume", "mute", "input"]
             return state
 
     def observe(self) -> dict:
@@ -294,6 +318,11 @@ class PioneerReceiver:
                     or (target > volume and payload["expected_muted"])):
                 raise ReceiverError("Lautstärkeänderung außerhalb der lokalen Schrittgrenze.")
             return self._apply(payload, "volume_code", target, f"{target:03d}VL", r"VOL[0-9]{3}")
+        if action == "input":
+            if (not isinstance(target, str) or target not in PHYSICAL_INPUT_CODES
+                    or payload["expected_muted"] is not True or volume > MAX_INPUT_SWITCH_CODE):
+                raise ReceiverError("Eingangswahl nur stumm und bei begrenztem Pegel möglich.")
+            return self._apply(payload, "input_code", target, target + "FN", r"FN[0-9]{2}")
         if action == "mute":
             if type(target) is not bool or (not target and volume > MAX_LOCAL_INCREASE_CODE):
                 raise ReceiverError("Stumm-Aktion ungültig oder Pegel oberhalb der lokalen Freigabe.")
@@ -327,6 +356,14 @@ class PioneerReceiver:
             if before[field] == target:
                 return {"kind": "audio_pioneer_action", "status": "verified",
                         "changed": False, "receiver": before}
+            if field == "input_code":
+                with self._session(address) as session:
+                    if self._source_name(session, target) is None:
+                        raise ReceiverError("Eingang am Receiver nicht bestätigt.")
+                # Recheck the preimage after the optional target query.
+                fresh = self._read(address, detailed=False)
+                if fresh["state"] != "available" or any(fresh[k] != before[k] for k in keys):
+                    raise ReceiverError("Receiver-Zustand geändert; neu lesen.")
             # Never repeat a possibly applied write. A separate connection reads
             # authoritative state even when the acknowledgement was lost.
             try:
@@ -339,9 +376,11 @@ class PioneerReceiver:
                 after = self._read(address, detailed=False)
             except (OSError, ReceiverError) as error:
                 raise ReceiverError("Receiver-Ergebnis unbekannt; neu lesen, nicht blind wiederholen.") from error
+            # Input-specific modes may change; volume and mute may not.
+            changed_fields = {field, "mode_code"} if field == "input_code" else {field}
             if (after["state"] != "available" or after["power"] is not True
                     or after[field] != target
-                    or any(after[key] != before[key] for key in keys if key != field)):
+                    or any(after[key] != before[key] for key in keys if key not in changed_fields)):
                 raise ReceiverError("Receiver-Änderung nicht eindeutig bestätigt; neu lesen.")
             return {"kind": "audio_pioneer_action", "status": "verified",
                     "changed": True, "receiver": after}
