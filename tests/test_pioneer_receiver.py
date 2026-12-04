@@ -57,7 +57,103 @@ def payload(mode="PURE DIRECT"):
             "expected_input_code": "04", "expected_volume_code": 82}
 
 
+def graph_telemetry(*, sink=True, linked=True, truncated=False, age=500):
+    nodes = [{"id": 2, "name": "browser", "media_class": "Stream/Output/Audio",
+              "state": "running"},
+             {"id": 3, "name": "alsa_input.usb-MOTU_M2_serial", "media_class": "Audio/Source",
+              "state": "running"}]
+    if sink:
+        nodes.append({"id": 1, "name": "alsa_output.usb-MOTU_M2_serial.HiFi__Line__sink",
+                      "media_class": "Audio/Sink", "state": "running" if linked else "suspended"})
+    links = ([{"input_node": 1, "output_node": 2, "state": "active"}]
+             if linked and sink else [])
+    return {"running": True, "streams": [
+        {"id": "device-graph", "availability": "live", "age_ms": age,
+         "stale_after_ms": 8000, "updated_at": "2026-12-04T17:00:00Z",
+         "value": {"truncated": truncated, "observed_nodes": nodes,
+                   "observed_links": links, "node_count": len(nodes), "link_count": len(links)}},
+        {"id": "audio-levels", "availability": "live",
+         "value": {"channels_analysis": [{"channel": "FL", "rms_dbfs": -160},
+                                         {"channel": "FR", "rms_dbfs": -5}]}}]}
+
+
+class SpeakerDiagnosisTests(unittest.TestCase):
+    def test_graph_is_not_playback_measurement(self):
+        receiver = FakeReceiver().controller().observe()
+        report = P.speaker_diagnosis(receiver, graph_telemetry())
+        self.assertEqual(report["playback_graph"]["state"], "motu_sink_observed")
+        self.assertEqual(report["playback_graph"]["direct_playback_links"], 1)
+        self.assertEqual(report["front_trim_difference_db"], 0)
+        self.assertEqual(report["playback_levels"], "not_measured")
+        self.assertEqual(report["acoustic_output"], "not_observed")
+        self.assertEqual(report["fault_location"], "not_established")
+        self.assertNotIn("check_playback_route_if_playing", report["checks"])
+        self.assertIn("swap_analog_inputs_if_one_side_silent", report["checks"])
+
+    def test_offline_receiver_and_idle_graph_are_independent(self):
+        report = P.speaker_diagnosis({"state": "unavailable"}, graph_telemetry(linked=False))
+        self.assertIn("check_receiver_reachability", report["checks"])
+        self.assertIn("check_playback_route_if_playing", report["checks"])
+        self.assertEqual(report["playback_graph"]["motu_sink_state"], "suspended")
+        self.assertEqual(report["playback_graph"]["direct_playback_links"], 0)
+        self.assertEqual(report["fault_location"], "not_established")
+
+    def test_stale_truncated_or_incomplete_graph_never_proves_absence(self):
+        incomplete = graph_telemetry(sink=False)
+        incomplete["streams"][0]["value"]["node_count"] += 1
+        unavailable = graph_telemetry()
+        unavailable["streams"][0]["availability"] = "unavailable"
+        malformed = graph_telemetry()
+        malformed["streams"][0]["value"]["observed_links"][0]["input_node"] = None
+        for telemetry in (None, {}, graph_telemetry(truncated=True),
+                          graph_telemetry(age=8001), incomplete, unavailable, malformed):
+            with self.subTest(telemetry=telemetry):
+                report = P.speaker_diagnosis({"state": "available"}, telemetry)
+                self.assertEqual(report["playback_graph"]["state"], "unknown")
+                self.assertIsNone(report["playback_graph"]["direct_playback_links"])
+                self.assertNotIn("check_motu_connection", report["checks"])
+
+    def test_source_is_not_sink(self):
+        report = P.speaker_diagnosis({"state": "standby"}, graph_telemetry(sink=False))
+        self.assertEqual(report["playback_graph"]["state"], "motu_sink_not_observed")
+        self.assertIn("check_motu_connection", report["checks"])
+        self.assertIn("check_receiver_standby", report["checks"])
+
+    def test_ambiguous_sink_never_claims_unique_route(self):
+        telemetry = graph_telemetry()
+        graph = telemetry["streams"][0]["value"]
+        graph["observed_nodes"].append(dict(graph["observed_nodes"][-1], id=4))
+        graph["node_count"] += 1
+        result = P.speaker_diagnosis({"state": "disabled"}, telemetry)
+        self.assertEqual(result["playback_graph"]["state"], "motu_sink_ambiguous")
+        self.assertIsNone(result["playback_graph"]["direct_playback_links"])
+        self.assertIn("configure_receiver", result["checks"])
+
+    def test_trim_difference_and_mute_are_configuration_only(self):
+        receiver = {"state": "available", "muted": True,
+                    "channel_levels_db": {"front_left": -1, "front_right": 3}}
+        report = P.speaker_diagnosis(receiver, None)
+        self.assertEqual(report["front_trim_difference_db"], 4)
+        self.assertIn("check_receiver_mute", report["checks"])
+        self.assertIn("check_front_trim_difference", report["checks"])
+        self.assertEqual(report["fault_location"], "not_established")
+        receiver["state"] = "partial"
+        self.assertIsNone(P.speaker_diagnosis(receiver, None)["front_trim_difference_db"])
+        receiver["state"] = "available"
+        receiver["channel_levels_db"]["front_right"] = True
+        self.assertIsNone(P.speaker_diagnosis(receiver, None)["front_trim_difference_db"])
+
+
 class PioneerTests(unittest.TestCase):
+    def test_eco_mode_is_observed_but_not_writable(self):
+        fake = FakeReceiver()
+        fake.mode = "0212"
+        result = fake.controller().observe()
+        self.assertEqual(result["mode"], "ECO MODE 1")
+        self.assertNotIn("ECO MODE 1", result["mode_actions"])
+        self.assertTrue(all(c.startswith("?") for c in fake.commands))
+
+
     def test_disabled_never_connects(self):
         resolve = mock.Mock(side_effect=AssertionError)
         state = P.PioneerReceiver("", resolver=resolve).observe()

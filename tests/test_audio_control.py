@@ -4439,7 +4439,11 @@ class AudioControlInMemoryHTTPTests(unittest.TestCase):
         with mock.patch.object(self.controller.pioneer, "observe", return_value=observed) as read:
             status, _headers, body = self.request("GET", "/api/v1/pioneer")
             self.assertEqual(status, 200)
-            self.assertEqual(json.loads(body), observed)
+            report = json.loads(body)
+            self.assertEqual({key: report[key] for key in observed}, observed)
+            self.assertEqual(report["diagnosis"]["kind"], "audio_speaker_diagnosis")
+            self.assertEqual(report["diagnosis"]["playback_levels"], "not_measured")
+            self.assertEqual(report["diagnosis"]["fault_location"], "not_established")
             status, _headers, _body = self.request("GET", "/api/v1/pioneer?refresh=1")
             self.assertEqual(status, 400)
             read.assert_called_once_with()

@@ -23,6 +23,16 @@ adapter. A hostname must resolve unambiguously to private IPv4 via bounded
   explicit safety contracts. Do not equate reported active channels,
   cable continuity or receiver reachability with actual sound output.
 
+The same read endpoint includes a passive speaker diagnosis combining receiver
+readback with the existing live PipeWire device graph. It accepts only fresh,
+complete graph projections and counts directly linked active playback-stream
+links to the unique MOTU sink, not stereo channels or sound. Direct ALSA and
+indirect paths may be absent from this projection. The recorder-bound
+\`audio-levels\` stream is deliberately not used as a playback measurement.
+The report separates configured front trim differences from actual acoustic
+levels and provides conditional manual checks for a one-sided analog failure.
+No test tone, capture, routing or hardware mutation is started by diagnosis.
+
 The adapter uses the Python standard library and the existing systemd
 deployment, not an installed vendor SDK. Tests use synthetic sessions and
 ordinary CI has no real receiver or playback effects. Production acceptance
