@@ -3711,8 +3711,19 @@ async function refreshPioneer() {
 }
 
 async function changePioneerMode(mode) {
+  if (!pioneerState?.mode_actions?.includes(mode)) return;
+  await changePioneer({mode}, (receiver) => receiver?.mode === mode);
+}
+
+async function changePioneerOutput(action, target) {
+  if (!pioneerState?.output_actions?.includes(action)) return;
+  await changePioneer({action, target, expected_muted: pioneerState.muted},
+    (receiver) => action === "volume" ? receiver?.volume_code === target : receiver?.muted === target);
+}
+
+async function changePioneer(action, confirmed) {
   if (pioneerPending || !localPioneerActionsAllowed() ||
-      pioneerState?.state !== "available" || !pioneerState.mode_actions?.includes(mode)) return;
+      pioneerState?.state !== "available") return;
   const before = pioneerState;
   pioneerPending = true;
   pioneerState = null;
@@ -3725,7 +3736,7 @@ async function changePioneerMode(mode) {
         "X-Audio-Control-Token": state.snapshot.service.action_token,
       },
       body: JSON.stringify({
-        mode,
+        ...action,
         expected_mode_code: before.mode_code,
         expected_input_code: before.input_code,
         expected_volume_code: before.volume_code,
@@ -3733,9 +3744,9 @@ async function changePioneerMode(mode) {
       timeoutMs: 18000,
     });
     if (result?.kind !== "audio_pioneer_action" || result.status !== "verified" ||
-        result.receiver?.mode !== mode) throw new Error("Receiver-Änderung nicht bestätigt.");
+        !confirmed(result.receiver)) throw new Error("Receiver-Änderung nicht bestätigt.");
     pioneerState = result.receiver;
-    showNotice("Hörmodus vom Receiver bestätigt; keine akustische Abnahme.", "success");
+    showNotice("Receiver-Änderung bestätigt; keine akustische Abnahme.", "success");
   } catch (error) {
     showNotice(error instanceof Error ? error.message : "Receiver-Änderung unklar.");
   } finally {
@@ -3765,7 +3776,8 @@ function pioneerListeningCard(output) {
   if (report?.state === "available" || report?.state === "partial") {
     appendText(card, "p", "", "Hörmodus: " + (report.mode || "unbekannt"));
     appendText(card, "p", "", "Eingang: " + (report.input_code || "unbekannt") +
-      " · Lautstärkecode: " + (Number.isInteger(report.volume_code) ? report.volume_code : "unbekannt") +
+      " · Lautstärke: " + (Number.isFinite(report.volume_db) ? report.volume_db.toFixed(1) + " dB"
+        : Number.isInteger(report.volume_code) ? "Code " + report.volume_code : "unbekannt") +
       " · " + (report.muted === true ? "stumm" : report.muted === false ? "nicht stumm" : "Stummstatus offen"));
     if (report.mcacc) appendText(card, "p", "", "MCACC: M" + report.mcacc);
     const channels = report.channel_levels_db || {};
@@ -3827,6 +3839,26 @@ function pioneerListeningCard(output) {
   refresh.addEventListener("click", refreshPioneer);
   card.append(refresh);
   if (report?.state === "available" && localPioneerActionsAllowed()) {
+    const code = report.volume_code;
+    const limit = report.volume_increase_limit_code;
+    const step = report.volume_step_codes;
+    const buttonFor = (label, action, target, disabled) => {
+      const button = element("button", "secondary-button", label);
+      button.type = "button";
+      button.disabled = pioneerPending || disabled;
+      button.addEventListener("click", () => changePioneerOutput(action, target));
+      card.append(button);
+    };
+    if (report.output_actions?.includes("volume") && Number.isInteger(code) &&
+        Number.isInteger(limit) && Number.isInteger(step) && step > 0) {
+      buttonFor("Leiser", "volume", Math.max(0, code - step), code === 0);
+      buttonFor("Lauter", "volume", Math.min(limit, code + step),
+        code >= limit || report.muted !== false);
+    }
+    if (report.output_actions?.includes("mute") && typeof report.muted === "boolean") {
+      buttonFor(report.muted ? "Stumm aufheben" : "Stummschalten", "mute",
+        !report.muted, report.muted && (!Number.isInteger(limit) || code > limit));
+    }
     for (const mode of ["STEREO", "PURE DIRECT"]) {
       if (!report.mode_actions?.includes(mode)) continue;
       const button = element("button", "secondary-button", mode);
@@ -3836,7 +3868,7 @@ function pioneerListeningCard(output) {
       card.append(button);
     }
   } else if (report?.state === "available") {
-    appendText(card, "small", "", "Hörmoduswahl derzeit nur lokal am Heim-PC.");
+    appendText(card, "small", "", "Receiver-Steuerung derzeit nur lokal am Heim-PC.");
   }
   return card;
 }
