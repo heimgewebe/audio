@@ -1705,6 +1705,43 @@ class AudioControlDeployTests(unittest.TestCase):
             self.assertEqual(result["active_state"], "active")
             self.assertEqual(len(result["activation"]), 1)
 
+    def test_retirement_oneshot_uses_existing_deploy_convergence(self):
+        # The old deployer requires the sentinel and an active systemd unit,
+        # not a running process. A successful drain is active/exited.
+        with tempfile.TemporaryDirectory() as directory:
+            release = pathlib.Path(directory)
+            sentinel = release / MODULE.QBZD_QCONNECT_RECOVERY_RELEASE_SENTINEL
+            sentinel.parent.mkdir(parents=True, exist_ok=True)
+            sentinel.write_text("recovery\n", encoding="utf-8")
+            old = {"load_state": "loaded", "active": True,
+                   "active_state": "active", "sub_state": "running"}
+            retired = {**old, "sub_state": "exited"}
+            failed = {**old, "active": False, "active_state": "failed", "sub_state": "failed"}
+            command = MODULE.CommandResult(
+                ("systemctl", "--user", "restart", MODULE.QBZD_QCONNECT_RECOVERY_UNIT),
+                0, "", "", 0.1,
+            )
+            with (
+                mock.patch.object(MODULE, "read_service_activity", side_effect=[old, retired]),
+                mock.patch.object(MODULE, "service_command", return_value=command) as service,
+            ):
+                result = MODULE.converge_qbzd_qconnect_recovery(release, restart=True)
+            service.assert_called_once_with("restart", MODULE.QBZD_QCONNECT_RECOVERY_UNIT)
+            self.assertEqual(result["after"]["sub_state"], "exited")
+            with (
+                mock.patch.object(MODULE, "read_service_activity", side_effect=[old, failed]),
+                mock.patch.object(MODULE, "service_command", return_value=command),
+                self.assertRaisesRegex(MODULE.DeployError, "nicht aktiv"),
+            ):
+                MODULE.converge_qbzd_qconnect_recovery(release, restart=True)
+            with (
+                mock.patch.object(MODULE, "read_service_activity", side_effect=[retired, retired]),
+                mock.patch.object(MODULE, "service_command") as service,
+            ):
+                result = MODULE.converge_qbzd_qconnect_recovery(release)
+            service.assert_not_called()
+            self.assertEqual(result["after"]["sub_state"], "exited")
+
     def test_failed_candidate_stops_qbzd_recovery_before_rollback(self):
         commit = "3" * 40
         with tempfile.TemporaryDirectory() as directory:

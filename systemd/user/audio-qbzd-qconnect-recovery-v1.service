@@ -1,5 +1,5 @@
 [Unit]
-Description=Fail-closed QBZD QConnect reconnect recovery
+Description=Retired QBZD QConnect recovery: one-shot compatibility drain
 Documentation=file:%h/.local/share/audio-control-ui/current/docs/qbzd-qconnect-recovery.md
 After=network.target qbzd.service
 PartOf=audio-control-ui-v1.service
@@ -8,12 +8,13 @@ StartLimitBurst=3
 ConditionPathExists=%h/.local/share/audio-control-ui/current/scripts/qbzd_qconnect_recovery.py
 
 [Service]
-Type=simple
+Type=oneshot
+RemainAfterExit=yes
 StateDirectory=audio-qbzd-qconnect-recovery
 StateDirectoryMode=0700
-ExecStart=/usr/bin/python3 %h/.local/share/audio-control-ui/current/scripts/qbzd_qconnect_recovery.py run --state-file ${STATE_DIRECTORY}/state.json
-Restart=on-failure
-RestartSec=10s
+ExecStart=/usr/bin/python3 %h/.local/share/audio-control-ui/current/scripts/qbzd_qconnect_recovery.py prepare-rollback --state-file ${STATE_DIRECTORY}/state.json
+Restart=no
+TimeoutStartSec=50s
 TimeoutStopSec=5s
 KillMode=mixed
 NoNewPrivileges=yes

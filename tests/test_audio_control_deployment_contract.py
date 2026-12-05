@@ -221,7 +221,7 @@ class AudioControlDeploymentContractTests(unittest.TestCase):
         self.assertIn("qobuz_desktop_recovery.py run", recovery)
         self.assertIn("audio-qobuz-desktop-recovery-v1.service", ui)
 
-    def test_qbzd_qconnect_recovery_is_loopback_only_and_ui_lifecycle_bound(self):
+    def test_qbzd_retirement_is_one_shot_and_preserves_legacy_lifecycle(self):
         self.assertEqual(
             address_families(QBZD_QCONNECT_RECOVERY_UNIT_PATH),
             {"AF_UNIX", "AF_INET"},
@@ -234,8 +234,15 @@ class AudioControlDeploymentContractTests(unittest.TestCase):
         self.assertIn("StateDirectory=audio-qbzd-qconnect-recovery", recovery)
         self.assertIn("StateDirectoryMode=0700", recovery)
         self.assertIn("${STATE_DIRECTORY}/state.json", recovery)
-        self.assertIn("qbzd_qconnect_recovery.py run", recovery)
-        self.assertIn("audio-qbzd-qconnect-recovery-v1.service", ui)
+        self.assertIn("Type=oneshot", recovery)
+        self.assertIn("RemainAfterExit=yes", recovery)
+        self.assertIn("Restart=no", recovery)
+        self.assertIn("TimeoutStartSec=50s", recovery)
+        self.assertIn("qbzd_qconnect_recovery.py prepare-rollback --state-file", recovery)
+        self.assertNotIn("qbzd_qconnect_recovery.py run", recovery)
+        self.assertNotIn("audio-qbzd-qconnect-recovery-v1.service", ui)
+        self.assertTrue((ROOT / "scripts/qbzd_qconnect_recovery.py").is_file())
+        self.assertTrue((ROOT / "tests/test_qbzd_qconnect_recovery.py").is_file())
 
 
 if __name__ == "__main__":
