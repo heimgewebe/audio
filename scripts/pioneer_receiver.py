@@ -369,7 +369,10 @@ class PioneerReceiver:
             before = None
             try:
                 with self._power_session(address) as session:
-                    raw = session.request("?P", r"PWR[01]")
+                    # A standby receiver can answer its first power query
+                    # later than the ordinary 450 ms observation budget.
+                    # Keep this pre-read in the same bounded command session.
+                    raw = session.request("?P", r"PWR[01]", timeout=2.0)
                     if raw is None:
                         raise ReceiverError("Receiver-Power-Zustand unbekannt.")
                     before = raw == "PWR0"
