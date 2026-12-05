@@ -3682,6 +3682,7 @@ function readOnlyListeningCard(id, title, detail, observed) {
 let pioneerState = null;
 let pioneerPending = false;
 let pioneerDiagnosisExpanded = false;
+let pioneerAutoReadAttempted = false;
 
 function localPioneerActionsAllowed() {
   return Boolean(
@@ -3693,8 +3694,16 @@ function localPioneerActionsAllowed() {
   );
 }
 
+function maybeAutoReadPioneer() {
+  if (state.route !== "hoeren" || pioneerAutoReadAttempted || pioneerPending ||
+      !backendAllowed() || state.snapshot?.capabilities?.pioneer_read !== true) return;
+  pioneerAutoReadAttempted = true;
+  void refreshPioneer();
+}
+
 async function refreshPioneer() {
   if (pioneerPending || !backendAllowed()) return;
+  if (state.route === "hoeren") pioneerAutoReadAttempted = true;
   pioneerPending = true;
   pioneerState = null;
   renderOperatingModeCards();
@@ -3772,11 +3781,13 @@ async function changePioneer(action, confirmed) {
 function pioneerListeningCard(output) {
   const report = pioneerState;
   const card = readOnlyListeningCard(
-    "pioneer", "Pioneer / Lautsprecher",
-    "Receiver-Zustand und physische Ausgabe sind getrennte Nachweise.",
+    "pioneer", "Pioneer VSX-830-K / Lautsprecher",
+    "Receiver · Lautstärke, Eingang und Hörmodus",
     false,
   );
+  card.classList.add("pioneer-control-card");
   if (state.snapshot?.capabilities?.pioneer_read !== true) return card;
+  if (localPioneerActionsAllowed()) card.classList.remove("is-read-only");
   const top = card.querySelector(".status-pill");
   if (top) {
     top.textContent = pioneerPending ? "liest …" : report?.state === "available"
@@ -3794,23 +3805,91 @@ function pioneerListeningCard(output) {
       " · Lautstärke: " + (Number.isFinite(report.volume_db) ? report.volume_db.toFixed(1) + " dB"
         : Number.isInteger(report.volume_code) ? "Code " + report.volume_code : "unbekannt") +
       " · " + (report.muted === true ? "stumm" : report.muted === false ? "nicht stumm" : "Stummstatus offen"));
-    if (report.mcacc) appendText(card, "p", "", "MCACC: M" + report.mcacc);
-    const channels = report.channel_levels_db || {};
-    const labels = { front_left: "Front L", front_right: "Front R", center: "Center",
-      surround_left: "Surround L", surround_right: "Surround R" };
-    for (const [key, label] of Object.entries(labels)) {
-      if (Number.isFinite(channels[key])) appendText(card, "small", "", label + ": " + channels[key] + " dB");
-    }
   }
-  if (report?.diagnosis?.kind === "audio_speaker_diagnosis") {
-    const diagnosis = report.diagnosis;
+  const mainControls = element("div", "pioneer-controls");
+  card.append(mainControls);
+  const refresh = element("button", "secondary-button", "Receiver lesen");
+  refresh.type = "button";
+  refresh.disabled = pioneerPending || !backendAllowed();
+  refresh.addEventListener("click", refreshPioneer);
+  if (typeof report?.power === "boolean" && localPioneerActionsAllowed() &&
+      report.power_actions?.includes(report.power ? "off" : "on")) {
+    const powerButton = element("button", "primary-button", report.power ? "Standby" : "Einschalten");
+    powerButton.type = "button";
+    powerButton.disabled = pioneerPending;
+    powerButton.addEventListener("click", () => changePioneerPower(!report.power));
+    mainControls.append(powerButton);
+  }
+  if (report?.state === "available" && localPioneerActionsAllowed()) {
+    const code = report.volume_code;
+    const limit = report.volume_increase_limit_code;
+    const step = report.volume_step_codes;
+    const buttonFor = (parent, label, action, target, disabled) => {
+      const button = element("button", "secondary-button", label);
+      button.type = "button";
+      button.disabled = pioneerPending || disabled;
+      button.addEventListener("click", () => changePioneerOutput(action, target));
+      parent.append(button);
+    };
+    if (report.output_actions?.includes("volume") && Number.isInteger(code) &&
+        Number.isInteger(limit) && Number.isInteger(step) && step > 0) {
+      buttonFor(mainControls, "Leiser", "volume", Math.max(0, code - step), code === 0);
+      buttonFor(mainControls, "Lauter", "volume", Math.min(limit, code + step),
+        code >= limit || report.muted !== false);
+    }
+    if (report.output_actions?.includes("mute") && typeof report.muted === "boolean") {
+      buttonFor(mainControls, report.muted ? "Stumm aufheben" : "Stummschalten", "mute",
+        !report.muted, report.muted && (!Number.isInteger(limit) || code > limit));
+    }
+    const modes = element("div", "pioneer-controls");
+    for (const mode of ["STEREO", "PURE DIRECT", "ECO MODE 1"]) {
+      if (!report.mode_actions?.includes(mode)) continue;
+      const button = element("button", "secondary-button", mode);
+      button.type = "button";
+      button.disabled = pioneerPending || report.mode === mode;
+      button.addEventListener("click", () => changePioneerMode(mode));
+      modes.append(button);
+    }
+    if (modes.childElementCount) {
+      appendText(card, "h4", "", "Hörmodus");
+      card.append(modes);
+    }
+    if (report.output_actions?.includes("input") && Array.isArray(report.input_options) &&
+        report.input_options.length > 0) {
+      const permitted = report.muted === true && Number.isInteger(code) &&
+        Number.isInteger(report.input_switch_limit_code) && code <= report.input_switch_limit_code;
+      appendText(card, "h4", "", "Eingang");
+      appendText(card, "small", "", permitted
+        ? "Receiver bleibt stummgeschaltet."
+        : "Zuerst stummschalten und Pegel auf höchstens −30 dB senken.");
+      const inputs = element("div", "pioneer-controls");
+      for (const input of report.input_options) {
+        if (typeof input?.code !== "string" || typeof input.name !== "string") continue;
+        buttonFor(inputs, input.name, "input", input.code, !permitted || input.code === report.input_code);
+      }
+      card.append(inputs);
+    }
+  } else if (report?.state === "available" || report?.state === "standby") {
+    appendText(card, "small", "", "Receiver-Steuerung derzeit nur lokal am Heim-PC.");
+  }
+  mainControls.append(refresh);
+  if (report?.diagnosis?.kind === "audio_speaker_diagnosis" ||
+      report?.state === "available" || report?.state === "partial") {
+    const diagnosis = report.diagnosis || {};
     const graph = diagnosis.playback_graph || {};
     const details = element("details", "pioneer-diagnosis");
     details.open = pioneerDiagnosisExpanded;
     details.addEventListener("toggle", () => {
       if (details.isConnected) pioneerDiagnosisExpanded = details.open;
     });
-    appendText(details, "summary", "", "Lautsprecherdiagnose");
+    appendText(details, "summary", "", "Lautsprecherdiagnose und Kanalpegel");
+    if (report.mcacc) appendText(details, "p", "", "MCACC: M" + report.mcacc);
+    const channels = report.channel_levels_db || {};
+    const channelLabels = { front_left: "Front L", front_right: "Front R", center: "Center",
+      surround_left: "Surround L", surround_right: "Surround R" };
+    for (const [key, label] of Object.entries(channelLabels)) {
+      if (Number.isFinite(channels[key])) appendText(details, "p", "", label + ": " + channels[key] + " dB");
+    }
     const graphLabels = {
       motu_sink_observed: "MOTU-Wiedergabeknoten im PipeWire-Graph beobachtet",
       motu_sink_not_observed: "Kein MOTU-Wiedergabeknoten im vollständigen Graph beobachtet",
@@ -3848,63 +3927,6 @@ function pioneerListeningCard(output) {
     details.append(steps);
     card.append(details);
   }
-  const refresh = element("button", "secondary-button", "Receiver lesen");
-  refresh.type = "button";
-  refresh.disabled = pioneerPending || !backendAllowed();
-  refresh.addEventListener("click", refreshPioneer);
-  card.append(refresh);
-  if (typeof report?.power === "boolean" && localPioneerActionsAllowed() &&
-      report.power_actions?.includes(report.power ? "off" : "on")) {
-    const powerButton = element("button", "secondary-button", report.power ? "Standby" : "Einschalten");
-    powerButton.type = "button";
-    powerButton.disabled = pioneerPending;
-    powerButton.addEventListener("click", () => changePioneerPower(!report.power));
-    card.append(powerButton);
-  }
-  if (report?.state === "available" && localPioneerActionsAllowed()) {
-    const code = report.volume_code;
-    const limit = report.volume_increase_limit_code;
-    const step = report.volume_step_codes;
-    const buttonFor = (label, action, target, disabled) => {
-      const button = element("button", "secondary-button", label);
-      button.type = "button";
-      button.disabled = pioneerPending || disabled;
-      button.addEventListener("click", () => changePioneerOutput(action, target));
-      card.append(button);
-    };
-    if (report.output_actions?.includes("volume") && Number.isInteger(code) &&
-        Number.isInteger(limit) && Number.isInteger(step) && step > 0) {
-      buttonFor("Leiser", "volume", Math.max(0, code - step), code === 0);
-      buttonFor("Lauter", "volume", Math.min(limit, code + step),
-        code >= limit || report.muted !== false);
-    }
-    if (report.output_actions?.includes("mute") && typeof report.muted === "boolean") {
-      buttonFor(report.muted ? "Stumm aufheben" : "Stummschalten", "mute",
-        !report.muted, report.muted && (!Number.isInteger(limit) || code > limit));
-    }
-    if (report.output_actions?.includes("input") && Array.isArray(report.input_options) &&
-        report.input_options.length > 0) {
-      const permitted = report.muted === true && Number.isInteger(code) &&
-        Number.isInteger(report.input_switch_limit_code) && code <= report.input_switch_limit_code;
-      appendText(card, "small", "", permitted
-        ? "Eingangswahl (Receiver bleibt stummgeschaltet)."
-        : "Eingangswahl: zuerst stummschalten und Pegel auf höchstens −30 dB senken.");
-      for (const input of report.input_options) {
-        if (typeof input?.code !== "string" || typeof input.name !== "string") continue;
-        buttonFor(input.name, "input", input.code, !permitted || input.code === report.input_code);
-      }
-    }
-    for (const mode of ["STEREO", "PURE DIRECT", "ECO MODE 1"]) {
-      if (!report.mode_actions?.includes(mode)) continue;
-      const button = element("button", "secondary-button", mode);
-      button.type = "button";
-      button.disabled = pioneerPending || report.mode === mode;
-      button.addEventListener("click", () => changePioneerMode(mode));
-      card.append(button);
-    }
-  } else if (report?.state === "available") {
-    appendText(card, "small", "", "Receiver-Steuerung derzeit nur lokal am Heim-PC.");
-  }
   return card;
 }
 
@@ -3917,8 +3939,8 @@ function renderOperatingModeCards() {
     : [];
   const outputs = projection.read_only_outputs || {};
   target.replaceChildren(
-    ...modes.map((mode) => operatingModeCard(mode, projection)),
     pioneerListeningCard(outputs.pioneer),
+    ...modes.map((mode) => operatingModeCard(mode, projection)),
     readOnlyListeningCard(
       "bluetooth",
       "Bluetooth / 1MII",
@@ -3928,6 +3950,7 @@ function renderOperatingModeCards() {
       outputs.bluetooth?.software_observed === true,
     ),
   );
+  maybeAutoReadPioneer();
 }
 
 function renderProfiles() {
@@ -6463,6 +6486,7 @@ function applyRoute(event) {
     }
   }
   const routeTarget = ROUTE_TARGETS[routeKey] || null;
+  if (route !== state.route && route === "hoeren") pioneerAutoReadAttempted = false;
   state.route = route;
   for (const view of document.querySelectorAll("[data-view]")) {
     const active = view.dataset.view === route;
@@ -6483,6 +6507,7 @@ function applyRoute(event) {
   byId("view-eyebrow").textContent = ROUTES[route].eyebrow;
   byId("view-description").textContent = ROUTES[route].description;
   document.title = `${ROUTES[route].title} · Audiozentrale`;
+  maybeAutoReadPioneer();
   if (routeTarget) {
     window.requestAnimationFrame(() => {
       const target = byId(routeTarget);
