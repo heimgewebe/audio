@@ -3801,6 +3801,16 @@ main { padding: 0 28px 42px; }
   border-color: rgba(139, 212, 170, 0.22);
   background: rgba(8, 25, 21, 0.72);
 }
+#setup-listening .pioneer-control-card {
+  grid-column: 1 / -1;
+  min-height: auto;
+  border-color: var(--profile-accent);
+}
+#setup-listening .pioneer-control-card h3 { font-size: 1.15rem; }
+.pioneer-control-card h4 { margin: 10px 0 3px; font-size: 0.85rem; }
+.pioneer-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 7px 0; }
+.pioneer-controls button { min-height: 40px; }
+.pioneer-control-card .pioneer-diagnosis { margin-top: 12px; }
 #setup-listening .profile-card h3 { font-size: 0.94rem; }
 #setup-listening .profile-card > p { font-size: 0.73rem; line-height: 1.5; }
 #setup-listening .card-meta { font-size: 0.66rem; line-height: 1.45; }
