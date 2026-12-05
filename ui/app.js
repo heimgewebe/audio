@@ -6049,7 +6049,7 @@ function renderDiagnostics() {
     [
       "Qobuz Recovery",
       qobuzRecovery.required === true
-        ? `${Number.isInteger(qobuzRecovery.active_count) ? qobuzRecovery.active_count : "?"}/2 Dienste aktiv`
+        ? `${Number.isInteger(qobuzRecovery.active_count) ? qobuzRecovery.active_count : "?"}/${Number.isInteger(qobuzRecovery.total_count) ? qobuzRecovery.total_count : "?"} Dienste aktiv`
         : "nicht erforderlich",
     ],
     ["Werkzeuge", `${available}/${commands.length}`],

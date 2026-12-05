@@ -1136,14 +1136,6 @@ def build_report(
                 "detail": "Legacy Mopidy is reachable, but its Qobuz backend is not registered; the Mopidy rate probe cannot run.",
             }
         )
-    elif qobuz_status == "rpc-unavailable":
-        warnings.append(
-            {
-                "code": "qobuz-mopidy-rpc-unavailable",
-                "severity": "medium",
-                "detail": "The legacy Mopidy RPC is unavailable; its Qobuz backend state is unknown.",
-            }
-        )
     elif qobuz_status == "rpc-invalid":
         warnings.append(
             {
@@ -1161,9 +1153,9 @@ def build_report(
             }
         )
     qbzd_status = qbzd_observation.get("status")
-    if qbzd_status == "api-unavailable":
-        warnings.append({"code": "qobuz-qbzd-api-unavailable", "severity": "medium", "detail": "The loopback QBZD status API is unavailable; reference-provider readiness is unknown."})
-    elif qbzd_status == "api-invalid":
+    # Absent optional legacy providers are not desktop playback incidents.
+    # Preserve status in streaming_sources, reference gates and actual errors.
+    if qbzd_status == "api-invalid":
         warnings.append({"code": "qobuz-qbzd-probe-invalid", "severity": "medium", "detail": "The QBZD status response is invalid; reference-provider readiness is unknown."})
     elif qbzd_status == "not-ready":
         warnings.append({"code": "qobuz-qbzd-reference-not-ready", "severity": "medium", "detail": "QBZD is observable but the Qobuz reference route is not fully ready."})

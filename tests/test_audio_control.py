@@ -1748,7 +1748,7 @@ class AudioControlTests(unittest.TestCase):
             modes["piano-vocal"]["blocker"], "roland-midi-source-not-observed"
         )
 
-    def test_qobuz_recovery_projection_reads_both_services_in_one_call(self):
+    def test_qobuz_recovery_projection_reads_only_remaining_service(self):
         class RecoveryRunner:
             def __init__(self):
                 self.calls = []
@@ -1760,10 +1760,6 @@ class AudioControlTests(unittest.TestCase):
                     "LoadState=loaded\n"
                     "ActiveState=active\n"
                     "SubState=running\n\n"
-                    f"Id={MODULE.QBZD_QCONNECT_RECOVERY_UNIT}\n"
-                    "LoadState=loaded\n"
-                    "ActiveState=active\n"
-                    "SubState=running\n"
                 )
                 return MODULE.CommandResult(tuple(argv), 0, stdout, "")
 
@@ -1772,19 +1768,16 @@ class AudioControlTests(unittest.TestCase):
         self.assertEqual(projection["status"], "healthy")
         self.assertTrue(projection["healthy"])
         self.assertTrue(projection["read_only"])
-        self.assertEqual(projection["active_count"], 2)
-        self.assertEqual(projection["total_count"], 2)
+        self.assertEqual(projection["active_count"], 1)
+        self.assertEqual(projection["total_count"], 1)
         self.assertEqual(len(runner.calls), 1)
         argv, timeout = runner.calls[0]
         self.assertEqual(argv[:3], ("systemctl", "--user", "show"))
         self.assertIn(MODULE.QOBUZ_DESKTOP_RECOVERY_UNIT, argv)
-        self.assertIn(MODULE.QBZD_QCONNECT_RECOVERY_UNIT, argv)
+        self.assertNotIn("audio-qbzd-qconnect-recovery-v1.service", argv)
         self.assertEqual(timeout, 2)
         self.assertTrue(
             projection["services"][MODULE.QOBUZ_DESKTOP_RECOVERY_UNIT]["active"]
-        )
-        self.assertTrue(
-            projection["services"][MODULE.QBZD_QCONNECT_RECOVERY_UNIT]["active"]
         )
 
     def test_qobuz_recovery_projection_rejects_incomplete_or_foreign_output(self):
@@ -1795,7 +1788,7 @@ class AudioControlTests(unittest.TestCase):
             "SubState=running\n"
         )
         malformed_outputs = (
-            valid_desktop,
+            "",
             (
                 valid_desktop
                 + "\nId=foreign-recovery.service\n"
@@ -1806,7 +1799,7 @@ class AudioControlTests(unittest.TestCase):
             valid_desktop + "\n" + valid_desktop,
             (
                 valid_desktop
-                + f"\nId={MODULE.QBZD_QCONNECT_RECOVERY_UNIT}\n"
+                + "\nId=audio-qbzd-qconnect-recovery-v1.service\n"
                 "LoadState=loaded\n"
                 "ActiveState=active\n"
             ),
@@ -1833,10 +1826,6 @@ class AudioControlTests(unittest.TestCase):
                     self.calls.append((tuple(argv), timeout))
                     stdout = (
                         f"Id={MODULE.QOBUZ_DESKTOP_RECOVERY_UNIT}\n"
-                        "LoadState=loaded\n"
-                        "ActiveState=active\n"
-                        "SubState=running\n\n"
-                        f"Id={MODULE.QBZD_QCONNECT_RECOVERY_UNIT}\n"
                         "LoadState=loaded\n"
                         "ActiveState=inactive\n"
                         "SubState=dead\n"
@@ -1873,7 +1862,7 @@ class AudioControlTests(unittest.TestCase):
         self.assertTrue(snapshot["qobuz_recovery"]["required"])
         self.assertFalse(snapshot["qobuz_recovery"]["healthy"])
         self.assertEqual(snapshot["qobuz_recovery"]["status"], "attention")
-        self.assertEqual(snapshot["qobuz_recovery"]["active_count"], 1)
+        self.assertEqual(snapshot["qobuz_recovery"]["active_count"], 0)
         self.assertEqual(snapshot["summary"]["qobuz_recovery_state"], "attention")
         self.assertEqual(snapshot["summary"]["runtime_state"], "attention")
         self.assertEqual(snapshot["summary"]["state"], "attention")

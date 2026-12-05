@@ -263,7 +263,8 @@ class AudioDoctorTests(unittest.TestCase):
             },
         )
         codes = {warning["code"] for warning in report["warnings"]}
-        self.assertIn("qobuz-mopidy-rpc-unavailable", codes)
+        self.assertNotIn("qobuz-mopidy-rpc-unavailable", codes)
+        self.assertNotIn("qobuz-qbzd-api-unavailable", codes)
         self.assertNotIn("qobuz-mopidy-backend-unavailable", codes)
         self.assertFalse(report["streaming_sources"]["qobuz"]["rate_probe_backend_ready"])
 
