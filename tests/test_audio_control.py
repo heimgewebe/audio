@@ -3058,6 +3058,98 @@ class AudioControlTests(unittest.TestCase):
             javascript,
         )
 
+    def test_pioneer_is_first_and_auto_reads_only_once_on_listening_entry(self):
+        javascript = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        start = javascript.index("function readOnlyListeningCard(")
+        end = javascript.index("function renderProfiles(", start)
+        harness = r"""
+const assert = require("node:assert/strict");
+class Node {
+  constructor(tag, cls, text) {
+    this.tag = tag; this.cls = cls || ""; this.textContent = text || "";
+    this.children = []; this.dataset = {}; this.disabled = false;
+    this.classList = {
+      add: x => { this.cls += " " + x; },
+      remove: x => { this.cls = this.cls.split(" ").filter(y => y !== x).join(" "); },
+    };
+  }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  setAttribute() {}
+  addEventListener() {}
+  get childElementCount() { return this.children.length; }
+  querySelector(selector) {
+    const cls = selector.slice(1);
+    for (const node of this.children) {
+      if (node.cls.split(" ").includes(cls)) return node;
+      const child = node.querySelector(selector);
+      if (child) return child;
+    }
+    return null;
+  }
+}
+function element(tag, cls, text) { return new Node(tag, cls, text); }
+function appendText(parent, tag, cls, text) {
+  const node = element(tag, cls, text); parent.append(node); return node;
+}
+const target = element("div");
+function byId(id) { return id === "listening-profiles" ? target : null; }
+function formatTimestamp(value) { return value; }
+function showNotice() {}
+function backendAllowed() { return true; }
+function directLoopbackControlOrigin() { return true; }
+function operatingModeCard(mode) { const n = element("article"); n.dataset.mode = mode.id; return n; }
+const state = {route: "home", snapshot: {
+  capabilities: {pioneer_read: true, pioneer_control: true},
+  service: {action_token: "fixture-local-authority"},
+  operating_mode: {modes: [{id:"desktop-listening"},{id:"qobuz-reference"}]}
+}};
+const requests = [];
+async function fetchJson(url, options) {
+  requests.push([url, options?.method || "GET"]);
+  return {kind:"audio_pioneer_state", state:"available", power:true, power_actions:["on","off"],
+    mode:"STEREO", mode_actions:["STEREO","PURE DIRECT"], input_code:"04",
+    input_name:"DVD", input_options:[{code:"04",name:"DVD"},{code:"05",name:"TV"}],
+    volume_code:82, volume_db:-39.5, muted:true, output_actions:["volume","mute","input"],
+    volume_increase_limit_code:161, volume_step_codes:2, input_switch_limit_code:101,
+    mcacc:"1", channel_levels_db:{front_left:-1}};
+}
+""" + javascript[start:end] + r"""
+(async () => {
+  renderOperatingModeCards();
+  assert.equal(requests.length, 0);
+  assert.equal(target.children[0].dataset.listeningOutput, "pioneer");
+  assert.ok(target.children[0].cls.includes("pioneer-control-card"));
+  state.route = "hoeren";
+  renderOperatingModeCards();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(requests, [["/api/v1/pioneer","GET"]]);
+  renderOperatingModeCards();
+  assert.equal(requests.length, 1);
+  const card = target.children[0];
+  const controls = card.querySelector(".pioneer-controls");
+  assert.deepEqual(controls.children.map(x => x.textContent),
+    ["Standby","Leiser","Lauter","Stumm aufheben","Receiver lesen"]);
+  assert.equal(controls.children[2].disabled, true);
+  assert.equal(card.children.at(-1).tag, "details");
+  assert.equal(target.children[1].dataset.mode, "desktop-listening");
+  state.remoteBridgeProjection = true;
+  renderOperatingModeCards();
+  assert.deepEqual(target.children[0].querySelector(".pioneer-controls").children.map(x=>x.textContent),
+    ["Receiver lesen"]);
+  assert.equal(requests.length, 1);
+  console.log("PIONEER_LISTENING_RENDER_PASS");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", harness], check=True,
+                                capture_output=True, text=True, timeout=8)
+        self.assertIn("PIONEER_LISTENING_RENDER_PASS", result.stdout)
+        css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("#setup-listening .pioneer-control-card", css)
+        self.assertIn("grid-column: 1 / -1", css)
+        self.assertIn('if (route !== state.route && route === "hoeren") pioneerAutoReadAttempted = false;', javascript)
+
     def test_operating_mode_ui_retry_classifier_executes_ambiguity_boundary(self):
         javascript = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
         start = javascript.index("const OPERATING_MODE_RETRY_ERROR_CODES")
