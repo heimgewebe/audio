@@ -353,6 +353,33 @@ class PowerControlTests(unittest.TestCase):
         self.assertTrue(r["receiver"]["power"])
         self.assertEqual(fake.commands, ["?P", "PO", "?P"])
 
+    def test_slow_standby_pre_read_still_allows_one_wake(self):
+        fake = FakeReceiver()
+        fake.overrides["?P"] = "PWR1"
+        c = fake.controller()
+        original = FakeSession.request
+
+        def delayed(session, command, pattern, **kwargs):
+            if command == "?P" and not fake.commands:
+                if kwargs.get("timeout", P.QUERY_TIMEOUT) < 1.5:
+                    fake.commands.append(command)
+                    return None
+            return original(session, command, pattern, **kwargs)
+
+        with mock.patch.object(FakeSession, "request", delayed), mock.patch.object(P.time, "sleep"):
+            r = c.set_power({"action": "power", "target": True, "expected_power": False})
+        self.assertTrue(r["changed"])
+        self.assertTrue(r["receiver"]["power"])
+        self.assertEqual(fake.commands, ["?P", "PO", "?P"])
+
+    def test_unanswered_standby_pre_read_never_sends_power(self):
+        fake = FakeReceiver()
+        fake.overrides["?P"] = None
+        with self.assertRaises(P.ReceiverError):
+            fake.controller().set_power({"action": "power", "target": True,
+                                         "expected_power": False})
+        self.assertEqual(fake.commands, ["?P"])
+
     def test_power_off_and_noop(self):
         fake = FakeReceiver()
         c = fake.controller()
