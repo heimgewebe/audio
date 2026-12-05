@@ -2906,7 +2906,7 @@ class AudioControlTests(unittest.TestCase):
         for zone in ("home", "listening", "recording", "playing", "library", "system"):
             self.assertIn(f'data-zone="{zone}"', html)
         self.assertIn('class="workspace-zone profile-zone"', html)
-        self.assertIn('id="listening-profile-title">Desktop oder Qobuz</h3>', html)
+        self.assertIn('id="listening-profile-title">Receiver und Hörprofile</h3>', html)
 
         self.assertIn('document.documentElement.dataset.activeRoute = route;', javascript)
         self.assertIn('byId("view-description").textContent = ROUTES[route].description;', javascript)
